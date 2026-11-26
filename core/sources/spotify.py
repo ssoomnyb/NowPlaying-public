@@ -4,7 +4,7 @@ from core.model import make
 from core.engine import RateLimited
 
 TOKEN_URL = "https://accounts.spotify.com/api/token"
-API_URL = "https://api.spotify.com/v1/me/player/currently-playing"
+API_URL = "https://api.spotify.com/v1/me/player/currently-playing?locale=ko-KR"
 
 
 class SpotifySource(Source):
