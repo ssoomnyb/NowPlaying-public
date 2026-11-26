@@ -137,6 +137,13 @@ def test_status_output():
     assert lcd.strings() == ["인증 필요"]
 
 
+def test_long_status_uses_body_size_instead_of_truncating():
+    r, lcd = _renderer()
+    msg = "인증 필요: PC에서 auth_spotify.py 실행"
+    r.status(msg)
+    assert lcd.strings() == [msg]
+
+
 # ---- 스크롤 ----
 
 def test_short_title_does_not_scroll():

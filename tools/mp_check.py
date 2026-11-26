@@ -42,6 +42,18 @@ t = (2026, 1, 1, 3, 4, 5, 0, 0)
 check("fstring :02d", f"{t[3]:02d}:{t[4]:02d}:{t[5]:02d}" == "03:04:05")
 check("fstring :.0f", f"next={12.6:.0f}s" == "next=13s")
 
+# engine: on_fetch는 매 조회, on_change는 바뀔 때만
+_clk = [100]
+fetched2 = []
+changes2 = []
+e2 = engine.Engine(fake.FakeSource(lambda: _clk[0]), lambda: _clk[0],
+                   changes2.append, on_fetch=fetched2.append)
+for _t in (100, 110, 120):
+    _clk[0] = _t
+    e2.tick()
+check("on_fetch every tick", len(fetched2) == 3 and len(changes2) == 1)
+check("on_fetch progress", fetched2[-1]["progress_ms"] == 20000)
+
 # fake source
 fs = fake.FakeSource(lambda: 100)
 np = fs.fetch(100)
@@ -97,6 +109,131 @@ check("render once", r.render(model.make("fake", "playing", track_id="a", title=
 check("render skip", not r.render(model.make("fake", "playing", track_id="a", title="밤양갱 " * 10)))
 check("tick scroll", r.tick(500) and r.offset() > 0)
 r.status("Wi-Fi 연결 중")
+
+# registry: 이름으로 소스 고르기
+from core.sources import registry
+
+check("registry fake", registry.load_source("fake", {"clock": lambda: 1}).id == "fake")
+try:
+    registry.load_source("tidal", {})
+    check("registry unknown raises", False)
+except Exception as ex:
+    check("registry unknown msg", str(ex) == "알 수 없는 소스: tidal")
+
+# targets.tab5.app: import만으로는 실행되지 않고, fake로 한 tick 돈다
+from targets.tab5 import app as tab5_app
+
+lcd2 = FakeLcd()
+
+
+def _one(engine_, renderer_):
+    engine_.tick()
+    renderer_.tick(33)
+
+
+eng = tab5_app.run({"source": "fake"}, {
+    "lcd": lcd2, "http": {}, "store_read": lambda p: {}, "store_write": lambda p, d: None,
+    "clock": lambda: 1000, "loop": _one,
+})
+check("tab5 app run fake", eng is not None and "Blinding Lights" in lcd2.strings())
+
+# engine: 콜백 예외가 나도 다음 tick이 돈다
+_clk3 = [100]
+logs3 = []
+calls3 = []
+
+
+def _bad_cb(np_):
+    calls3.append(1)
+    raise ValueError("cb")
+
+
+e3 = engine.Engine(fake.FakeSource(lambda: _clk3[0]), lambda: _clk3[0], _bad_cb,
+                   log=logs3.append, on_fetch=_bad_cb)
+e3.tick()
+_clk3[0] = 110
+e3.tick()
+check("engine survives callback errors", len(calls3) == 4)
+check("callback error logged", any("on_change 오류: ValueError cb" in l for l in logs3))
+
+# tab5 adapters: HTTP 모듈은 처음 요청할 때 고른다, form 인코딩, 헤더 소문자
+from targets.tab5 import adapters as A
+
+check("adapters import loads no http", A._http["lib"] is None)
+_saved_names = A.HTTP_MODULES
+A.HTTP_MODULES = ("no_such_http_mod_1", "no_such_http_mod_2")
+try:
+    A.http_get("https://x")
+    check("no http raises", False)
+except Exception as ex:
+    check("no http msg", str(ex) == "HTTP 모듈 없음")
+
+# fake 소스는 HTTP 모듈 없이 돈다 (env에 http 없음 → 실제 adapters 경로)
+lcd3 = FakeLcd()
+eng3 = tab5_app.run({"source": "fake"}, {
+    "lcd": lcd3, "store_read": lambda p: {}, "store_write": lambda p, d: None,
+    "clock": lambda: 1000, "loop": _one,
+})
+check("fake without http", eng3 is not None and A._http["lib"] is None)
+
+# spotify인데 HTTP 모듈이 없으면 짧은 문구가 화면에 나온다
+lcd4 = FakeLcd()
+tab5_app.run({"source": "spotify"}, {
+    "lcd": lcd4, "store_read": lambda p: {"refresh_token": "r"}, "store_write": lambda p, d: None,
+    "clock": lambda: 1000, "loop": _one, "connect_wifi": lambda s, p: True,
+})
+check("no http on screen", "HTTP 모듈 없음" in lcd4.strings())
+A.HTTP_MODULES = _saved_names
+
+
+class _FakeResp:
+    status_code = 429
+    text = ""
+    headers = {"Retry-After": "7"}
+
+    def close(self):
+        pass
+
+
+class _FakeLib:
+    def __init__(self):
+        self.posted = None
+
+    def get(self, url, headers=None):
+        return _FakeResp()
+
+    def post(self, url, data=None, headers=None):
+        self.posted = data
+        return _FakeResp()
+
+
+_fl = _FakeLib()
+sys.modules["requests2"] = _fl
+A._reset()
+check("requests2 picked", A.http_get("https://x")[2] == {"retry-after": "7"} and A._http["name"] == "requests2")
+_d = {"refresh_token": "a+b/c="}
+A.http_post("https://t", data=_d)
+check("requests2 gets dict", _fl.posted is _d)
+del sys.modules["requests2"]
+A._reset()
+check("form encode", sorted(A.form_encode({"a": "x+y/z=w", "b": "한 글"}).split("&"))
+      == ["a=x%2By%2Fz%3Dw", "b=%ED%95%9C+%EA%B8%80"])
+
+# config.json이 없으면 문구를 보이고 멈춘다 / 바깥 예외 처리
+lcd5 = FakeLcd()
+check("config missing", tab5_app.run(None, {"lcd": lcd5, "http": {}, "store_read": lambda p: {},
+                                            "store_write": lambda p, d: None}) is None
+      and lcd5.strings()[-1] == "설정 파일 없음: /flash/config.json")
+
+
+def _boom(engine_, renderer_):
+    raise RuntimeError("boom")
+
+
+lcd6 = FakeLcd()
+tab5_app.run({"source": "fake"}, {"lcd": lcd6, "http": {}, "store_read": lambda p: {},
+                                  "store_write": lambda p, d: None, "clock": lambda: 1, "loop": _boom})
+check("run catches", lcd6.strings()[-1] == "RuntimeError: boom")
 
 print("impl:", sys.implementation.name, sys.implementation.version)
 print("OK", len(ok), "checks")

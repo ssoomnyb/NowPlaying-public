@@ -14,10 +14,11 @@ class RateLimited(Exception):
 
 
 class Engine:
-    def __init__(self, source, clock, on_change, log=None):
+    def __init__(self, source, clock, on_change, log=None, on_fetch=None):
         self._source = source
         self._clock = clock
         self._on_change = on_change
+        self._on_fetch = on_fetch   # 매 조회 결과(에러 포함)를 받는다. on_change는 바뀔 때만.
         self._last = None
         self._retry_after = 0
         self._error_count = 0
@@ -43,6 +44,12 @@ class Engine:
             self._error_count += 1
             np = make(self._source.id, "error", error=str(e)[:64], fetched_at=now)
 
+        if self._on_fetch:
+            try:
+                self._on_fetch(np)
+            except Exception as e:
+                self._callback_error("on_fetch", e)
+
         wait = self._compute_wait(np, now)
         self._last_wait = wait
 
@@ -62,9 +69,22 @@ class Engine:
 
         changed = self._last is None or is_changed(self._last, np)
         if changed:
-            self._on_change(np)
+            try:
+                self._on_change(np)
+            except Exception as e:
+                self._callback_error("on_change", e)
+                return np   # _last를 바꾸지 않아 다음 tick에 다시 on_change를 부른다
         self._last = np
         return np
+
+    def _callback_error(self, name, e):
+        # 콜백 예외로 엔진이 멈추지 않게 한다. log가 있으면 짧게 남긴다.
+        if not self._log:
+            return
+        try:
+            self._log(name + " 오류: " + type(e).__name__ + " " + str(e)[:64])
+        except Exception:
+            pass
 
     def _compute_wait(self, np, now):
         state = np.get("state")

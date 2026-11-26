@@ -1,22 +1,18 @@
 import argparse
 import json
-import threading
-import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-
-from core.engine import Engine
 
 WEB_DIR = Path(__file__).parent.parent.parent / "web"
 PORT = 8000
 
-_state = {"np": None}
+STATE = {"np": None}   # 웹 응답용 최근 조회 결과. targets.pc.app이 갱신한다.
 
 
 class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/api/now-playing":
-            self._json(_state["np"] or {})
+            self._json(STATE["np"] or {})
         elif self.path in ("/", "/index.html"):
             self._file(WEB_DIR / "index.html", "text/html; charset=utf-8")
         elif self.path == "/app.js":
@@ -51,41 +47,19 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
 
-def _load_source(name):
-    if name == "fake":
-        from core.sources.fake import FakeSource
-        return FakeSource(time.time)
-    if name == "spotify":
-        from core.sources.spotify import SpotifySource
-        from targets.pc.adapters import http_get, http_post, store_read, store_write
-        return SpotifySource(
-            http={"get": http_get, "post": http_post},
-            store_read=store_read,
-            store_write=store_write,
-        )
-    raise ValueError(f"unknown source: {name}")
+def serve(port=PORT):
+    HTTPServer(("", port), _Handler).serve_forever()
 
 
 def main():
+    from targets.pc.app import run
+
     parser = argparse.ArgumentParser(prog="hub")
     parser.add_argument("--source", default="fake", choices=["fake", "spotify"])
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
-
-    log = print if args.verbose else None
-    source = _load_source(args.source)
-
-    def on_change(np):
-        _state["np"] = np
-        label = f"{np.get('title', '')} — {np.get('artist', '')}" if np.get("title") else np.get("error") or ""
-        print(f"[{np['state']}] {label}")
-
-    engine = Engine(source, time.time, on_change, log=log)
-    threading.Thread(target=engine.run, daemon=True).start()
-
-    print(f"Hub running: http://localhost:{args.port}  (source={args.source})")
-    HTTPServer(("", args.port), _Handler).serve_forever()
+    run({"source": args.source, "port": args.port, "verbose": args.verbose})
 
 
 if __name__ == "__main__":

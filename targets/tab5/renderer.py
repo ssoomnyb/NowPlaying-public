@@ -101,9 +101,13 @@ class Renderer:
         lcd = self._lcd
         self._scrolling = False
         self._last_key = None   # 다음 render는 무조건 다시 그린다
+        msg = str(msg)
+        _, _, w, _ = self._box("title")
+        # 제목 크기로 칸에 안 들어가면 본문 크기로 줄인다(경로 같은 긴 문구가 잘리지 않게)
+        size = TITLE_SIZE if self._measure(msg, TITLE_SIZE) <= w else BODY_SIZE
         lcd.startWrite()
         lcd.clear(BG)
-        self._text_in_box("title", str(msg), FG, TITLE_SIZE)
+        self._text_in_box("title", msg, FG, size)
         lcd.endWrite()
         self.redraws += 1
 

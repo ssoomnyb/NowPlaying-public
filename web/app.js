@@ -50,9 +50,25 @@ function render() {
   }
 }
 
+// progress_ms는 허브가 조회한 시점(fetched_at, 초)의 값이다.
+// 받은 시점(receivedAt)부터 더하면, 같은 조회 결과를 다시 받을 때마다 뒤로 튀고
+// 조회 후 받기까지 걸린 시간(최대 조회 주기)만큼 늦게 보인다.
+// 그래서 fetched_at부터 흐른 시간을 더한다. PC와 브라우저 시계가 크게 다르면
+// (음수이거나 MAX_AGE_MS 초과) 예전처럼 receivedAt 기준으로 돌아간다.
+const MAX_AGE_MS = 60000;
+
+function elapsedSinceFetch() {
+  const now = Date.now();
+  if (np.fetched_at) {
+    const age = now - np.fetched_at * 1000;
+    if (age >= 0 && age <= MAX_AGE_MS) return age;
+  }
+  return now - receivedAt;
+}
+
 function animateProgress() {
-  const drift = Date.now() - receivedAt;
-  const prog = (np.progress_ms || 0) + drift;
+  let prog = (np.progress_ms || 0) + elapsedSinceFetch();
+  if (np.duration_ms > 0) prog = Math.min(prog, np.duration_ms);
   setProgress(prog, np.duration_ms);
   rafId = requestAnimationFrame(animateProgress);
 }
