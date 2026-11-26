@@ -1,0 +1,104 @@
+import json
+from core.sources.base import Source
+from core.model import make
+from core.engine import RateLimited
+
+TOKEN_URL = "https://accounts.spotify.com/api/token"
+API_URL = "https://api.spotify.com/v1/me/player/currently-playing"
+
+
+class SpotifySource(Source):
+    id = "spotify"
+    auth_kind = "oauth"
+
+    def __init__(self, http, store_read, store_write, secrets_path="secrets/spotify.json"):
+        self._http = http
+        self._store_read = store_read
+        self._store_write = store_write
+        self._secrets_path = secrets_path
+        self._token = None
+        self._last_http_status = None
+        self._last_retry_after = None
+
+    def is_ready(self):
+        data = self._store_read(self._secrets_path)
+        return bool(data.get("refresh_token"))
+
+    def fetch(self, now):
+        self._last_retry_after = None
+        if not self._token:
+            self.refresh_auth()
+
+        status, body, headers = self._http["get"](
+            API_URL,
+            headers={"Authorization": f"Bearer {self._token}"},
+        )
+        self._last_http_status = status
+
+        if status == 401:
+            self.refresh_auth()
+            status, body, headers = self._http["get"](
+                API_URL,
+                headers={"Authorization": f"Bearer {self._token}"},
+            )
+            self._last_http_status = status
+
+        if status == 204:
+            return make(self.id, "idle", fetched_at=now)
+
+        if status == 429:
+            ra = headers.get("retry-after")
+            wait = int(ra) if ra else 30
+            self._last_retry_after = wait
+            raise RateLimited(wait)
+
+        if status != 200:
+            raise Exception(f"spotify {status}")
+
+        return _parse(body, self.id, now)
+
+    def refresh_auth(self):
+        data = self._store_read(self._secrets_path)
+        status, body, _headers = self._http["post"](
+            TOKEN_URL,
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": data.get("refresh_token", ""),
+                "client_id": data.get("client_id", ""),
+            },
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        if status != 200:
+            raise Exception(f"token refresh {status}")
+
+        resp = json.loads(body)
+        self._token = resp["access_token"]
+
+        if "refresh_token" in resp:
+            data["refresh_token"] = resp["refresh_token"]
+            self._store_write(self._secrets_path, data)
+
+
+def _parse(body, source_id, now):
+    try:
+        d = json.loads(body)
+        item = d.get("item")
+        if not item:
+            return make(source_id, "idle", fetched_at=now)
+        artists = item.get("artists") or [{}]
+        album = item.get("album") or {}
+        images = album.get("images") or []
+        return make(
+            source=source_id,
+            state="playing" if d.get("is_playing") else "paused",
+            track_id=item.get("id", ""),
+            title=item.get("name", ""),
+            artist=", ".join(a.get("name", "") for a in artists),
+            album=album.get("name", ""),
+            art_url=images[0].get("url", "") if images else "",
+            progress_ms=d.get("progress_ms", 0),
+            duration_ms=item.get("duration_ms", 0),
+            fetched_at=now,
+        )
+    except Exception as e:
+        raise Exception(f"parse: {e}")

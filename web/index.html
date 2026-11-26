@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Now Playing</title>
+  <style>
+    :root {
+      --bg: #0d0d0d;
+      --surface: #1c1c1c;
+      --text: #f0f0f0;
+      --muted: #888;
+      --accent: #1db954;
+      --radius: 8px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      min-height: 100dvh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    #app {
+      display: flex;
+      gap: 36px;
+      padding: 32px;
+      max-width: 740px;
+      width: 100%;
+      align-items: center;
+    }
+
+    #art-wrap {
+      flex-shrink: 0;
+      width: 220px;
+      height: 220px;
+      background: var(--surface);
+      border-radius: var(--radius);
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #art-placeholder {
+      width: 56px;
+      height: 56px;
+      opacity: 0.2;
+    }
+    #art { width: 100%; height: 100%; object-fit: cover; display: none; }
+
+    #info { flex: 1; min-width: 0; }
+
+    #title {
+      font-size: 1.4rem;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      line-height: 1.2;
+    }
+    #artist {
+      font-size: 1rem;
+      color: var(--muted);
+      margin-top: 8px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    #album {
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-top: 3px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    #progress-wrap {
+      margin-top: 28px;
+      background: var(--surface);
+      border-radius: 2px;
+      height: 4px;
+      overflow: hidden;
+    }
+    #progress-bar {
+      height: 100%;
+      background: var(--accent);
+      width: 0%;
+    }
+    #time {
+      font-size: 0.75rem;
+      color: var(--muted);
+      margin-top: 8px;
+      font-variant-numeric: tabular-nums;
+    }
+    #status {
+      display: inline-block;
+      font-size: 0.7rem;
+      color: var(--muted);
+      margin-top: 14px;
+      padding: 2px 8px;
+      border: 1px solid #333;
+      border-radius: 20px;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+
+    @media (max-width: 520px) {
+      #app {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 24px;
+        padding: 20px 16px;
+      }
+      #art-wrap { width: 100%; height: 0; padding-bottom: 100%; position: relative; }
+      #art { position: absolute; top: 0; left: 0; }
+      #art-placeholder { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); }
+    }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <div id="art-wrap">
+      <svg id="art-placeholder" viewBox="0 0 24 24" fill="white">
+        <path d="M12 3a9 9 0 1 0 0 18A9 9 0 0 0 12 3zm0 16a7 7 0 1 1 0-14 7 7 0 0 1 0 14zm0-11a4 4 0 1 0 0 8 4 4 0 0 0 0-8zm0 6a2 2 0 1 1 0-4 2 2 0 0 1 0 4z"/>
+      </svg>
+      <img id="art" src="" alt="album art">
+    </div>
+    <div id="info">
+      <div id="title">—</div>
+      <div id="artist"></div>
+      <div id="album"></div>
+      <div id="progress-wrap"><div id="progress-bar"></div></div>
+      <div id="time"></div>
+      <div id="status">연결 중…</div>
+    </div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
