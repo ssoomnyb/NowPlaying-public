@@ -20,16 +20,32 @@ pytestmark = pytest.mark.skipif(PS is None, reason="PowerShell 없음")
 FORBIDDEN = ("targets/pc", "web/", "tools/", "tests/", "secrets", "lab/", "config", "__pycache__")
 
 
-def _dry_run(device_root):
+def _dry_run_text(*extra):
     p = subprocess.run(
         [PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SCRIPT),
-         "-Port", "COM9", "-DeviceRoot", device_root, "-DryRun"],
+         "-Port", "COM9", "-DryRun"] + list(extra),
         capture_output=True, timeout=120,
     )
     assert p.returncode == 0, p.stderr.decode("latin-1")
-    text = p.stdout.decode("latin-1")   # 경로는 ASCII
+    return p.stdout.decode("latin-1")   # 경로와 명령은 ASCII
+
+
+def _dry_run(device_root=None):
+    text = _dry_run_text(*(["-DeviceRoot", device_root] if device_root else []))
     pairs = re.findall(r"^\s+(\S+) -> :(\S+)\s*$", text, re.M)
     return {local.replace("\\", "/"): remote for local, remote in pairs}
+
+
+def _cmd_lines(text):
+    # "CMD ..." 한 명령은 " +" 로 끝나는 줄로 이어진다
+    cmds, cur = [], None
+    for line in text.splitlines():
+        if line.startswith("CMD "):
+            cur = line[4:]
+            cmds.append(cur)
+        elif cur is not None and line.startswith("    "):
+            cmds[-1] += " " + line.strip()
+    return [c.replace(" + ", " + ") for c in cmds]
 
 
 def _expected():
@@ -66,6 +82,53 @@ def test_dry_run_file_list(device_root, prefix):
     got = _dry_run(device_root)
     exp = {k: prefix + v for k, v in _expected().items()}
     assert got == exp
+
+
+def test_default_device_root_is_flash():
+    got = _dry_run()
+    assert got["targets/tab5/boot_main.py"] == "/flash/main.py"
+    assert all(r.startswith("/flash/") for r in got.values())
+
+
+def test_dry_run_commands_use_python_m_mpremote_with_resume():
+    cmds = _cmd_lines(_dry_run_text())
+    assert len(cmds) == 1   # -Reset 없으면 업로드 명령 하나뿐
+    for c in cmds:
+        assert c.startswith("python -m mpremote connect COM9 resume ")
+    assert " reset" not in cmds[0]
+
+
+def test_reset_only_with_switch():
+    cmds = _cmd_lines(_dry_run_text("-Reset"))
+    assert len(cmds) == 2
+    assert cmds[1] == "python -m mpremote connect COM9 resume reset"
+
+
+def test_dry_run_cp_args_match_file_list():
+    text = _dry_run_text()
+    listed = {r for r in _dry_run().values()}
+    upload = _cmd_lines(text)[0]
+    cps = re.findall(r"\+ cp (\S+) :(\S+)", upload)
+    assert {remote for _local, remote in cps} == listed
+    for local, _remote in cps:
+        assert pathlib.Path(local).is_file()
+
+
+def test_mkdir_code_has_no_double_quotes_or_newlines():
+    upload = _cmd_lines(_dry_run_text())[0]
+    m = re.search(r' exec "(.*?)" \+', upload)
+    assert m, upload
+    code = m.group(1)
+    assert '"' not in code and "\n" not in code
+    assert code.startswith("import os; ")
+    for d in ("/flash/core", "/flash/core/sources", "/flash/targets", "/flash/targets/tab5"):
+        assert "'" + d + "'" in code
+
+
+def test_script_has_single_utf8_bom():
+    # Windows PowerShell 5.1은 BOM 없는 UTF-8을 ANSI로 읽어 한글이 깨진다
+    head = SCRIPT.read_bytes()[:6]
+    assert head[:3] == b"\xef\xbb\xbf" and head[3:6] != b"\xef\xbb\xbf"
 
 
 def test_dry_run_excludes_forbidden_paths():
