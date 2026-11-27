@@ -7,6 +7,12 @@
 #    startWrite, endWrite, newCanvas(w, h, bpp, psram), canvas.push(x, y)
 #  - 색은 RGB888 정수(0xFFFFFF)다. 문서에 색 상수(COLOR.WHITE 등)는 없다.
 #  - 한글 폰트는 M5.Lcd.FONTS.AlibabaSansKR24 (EFontKR24는 deprecated)
+#  - drawJpg(bytes, x, y, maxW, maxH, offX, offY, scaleX, scaleY): 메모리 bytes로 그려진다.
+#    반환값은 None이라 실패는 예외로만 안다. baseline JPEG(SOF 0xC0)만 쓴다(기기 확인 2026-11-28).
+#
+# 앨범 이미지: 렌더러는 네트워크를 쓰지 않는다. 새 곡을 그리면 받을 URL을 남기고
+# (take_art_request), app이 받아서 show_art(url, bytes)로 넘긴다. 마지막 이미지 bytes 하나를
+# 들고 있다가, 같은 곡을 다시 그릴 때(일시정지, 오류·status 뒤) 다시 받지 않고 그린다.
 #
 # PC 테스트에서는 가짜 LCD를 Renderer(lcd=...)로 넣는다.
 # f-string은 쓰지 않는다(기기 MicroPython 빌드 차이를 피하려고).
@@ -87,6 +93,13 @@ class Renderer:
         self._pstate = None
         self._interp = False     # playing이고 duration이 있을 때만 보간
         self._last_prog = None   # 마지막으로 그린 (state, 표시 초, duration_ms)
+        # 앨범 이미지
+        self._art_url = ""       # 지금 화면에 이미지를 그릴 곡의 art_url ("" = 그릴 자리 없음)
+        self._art_req = None     # app이 받아 갈 URL
+        self._art_tried = None   # 마지막으로 받으러 간 URL(실패해도 같은 URL은 다시 받지 않는다)
+        self._art_cache_url = None
+        self._art_data = None
+        self._art_size = None
         self.redraws = 0
         self.progress_draws = 0
 
@@ -148,6 +161,8 @@ class Renderer:
         self._last_key = None   # 다음 render는 무조건 다시 그린다
         self._last_prog = None
         self._interp = False
+        self._art_url = ""      # 화면을 지웠으니 받아 오는 중인 이미지는 그리지 않는다
+        self._art_req = None
         msg = str(msg)
         _, _, w, _ = self._box("title")
         # 제목 크기로 칸에 안 들어가면 본문 크기로 줄인다(경로 같은 긴 문구가 잘리지 않게)
@@ -160,6 +175,39 @@ class Renderer:
 
     def offset(self):
         return int(self._offset)
+
+    def take_art_request(self):
+        # 받아야 할 앨범 이미지 URL을 한 번만 돌려준다. 없으면 None.
+        url = self._art_req
+        self._art_req = None
+        if url:
+            self._art_tried = url
+        return url
+
+    def show_art(self, url, data):
+        # 받은 JPEG bytes를 art 칸에 그리고 캐시한다. 성공하면 (w, h).
+        # 그사이 화면이 다른 곡·상태로 바뀌었으면 그리지 않고 None.
+        # 실패(JPEG 아님, progressive, 디코드 예외)는 회색 칸으로 되돌리고 짧은 문구로 예외를 낸다.
+        if not url or url != self._art_url:
+            return None
+        info = jpeg_sof(data)
+        if info is None:
+            raise Exception("JPEG 아님")
+        marker, w, h = info
+        if marker == 0xC2:
+            raise Exception("progressive JPEG")
+        if marker != 0xC0 or w <= 0 or h <= 0:
+            raise Exception("지원 안 하는 JPEG SOF 0x%02X" % marker)
+        lcd = self._lcd
+        lcd.startWrite()
+        try:
+            self._draw_art(data, w, h)
+        finally:
+            lcd.endWrite()
+        self._art_cache_url = url
+        self._art_data = data
+        self._art_size = (w, h)
+        return (w, h)
 
     # ---- 내부 ----
 
@@ -245,6 +293,8 @@ class Renderer:
         self._offset = 0.0
         self._last_prog = None
         self._interp = False
+        self._art_url = ""
+        self._art_req = None
         lcd.startWrite()
         lcd.clear(BG)
         if state == "error":
@@ -258,8 +308,7 @@ class Renderer:
 
     def _draw_track(self, np, state):
         lcd = self._lcd
-        ax, ay, aw, ah = self._box("art")
-        lcd.fillRect(ax, ay, aw, ah, ART_BG)   # 앨범 아트는 아직 그리지 않는다(자리만)
+        self._draw_track_art(np.get("art_url") or "")
 
         self._title = np.get("title") or ""
         _, _, tw, _ = self._box("title")
@@ -310,6 +359,75 @@ class Renderer:
         fh = lcd.fontHeight()
         lcd.setTextSize(BODY_SIZE)
         return fh
+
+
+    def _draw_track_art(self, url):
+        # 새 곡의 화면: 회색 칸을 먼저 칠해 이전 곡 이미지가 남지 않게 한다.
+        lcd = self._lcd
+        ax, ay, aw, ah = self._box("art")
+        lcd.fillRect(ax, ay, aw, ah, ART_BG)
+        self._art_url = url
+        if not url:
+            return
+        if url == self._art_cache_url and self._art_data is not None:
+            try:
+                self._draw_art(self._art_data, self._art_size[0], self._art_size[1])
+            except Exception:
+                self._drop_art()   # 캐시로 못 그리면 버린다(회색 칸 유지)
+            return
+        if url != self._art_cache_url:
+            self._drop_art()       # 다른 이미지: 메모리에서 버린다
+        if url != self._art_tried:
+            self._art_req = url
+
+    def _drop_art(self):
+        self._art_cache_url = None
+        self._art_data = None
+        self._art_size = None
+
+    def _draw_art(self, data, w, h):
+        # 칸에 맞게 비율을 유지해 줄이거나 키우고, 가운데에 둔다. startWrite 안에서 부른다.
+        lcd = self._lcd
+        ax, ay, aw, ah = self._box("art")
+        scale = min(aw / w, ah / h)
+        dx = ax + (aw - int(w * scale)) // 2
+        dy = ay + (ah - int(h * scale)) // 2
+        try:
+            lcd.drawJpg(data, dx, dy, aw, ah, 0, 0, scale, scale)
+        except Exception:
+            lcd.fillRect(ax, ay, aw, ah, ART_BG)   # 반쯤 그려졌을 수 있다
+            raise
+
+
+def jpeg_sof(b):
+    # JPEG의 SOF 마커를 찾아 (marker, w, h). JPEG가 아니거나 못 찾으면 None.
+    # 0xC0 = baseline, 0xC2 = progressive. 디코더를 부르기 전에 거르는 데 쓴다.
+    try:
+        n = len(b)
+        if n < 4 or b[0] != 0xFF or b[1] != 0xD8:
+            return None
+        i = 2
+        while i + 9 < n:
+            if b[i] != 0xFF:
+                i += 1
+                continue
+            m = b[i + 1]
+            if m == 0xFF:
+                i += 1
+                continue
+            if m == 0x01 or 0xD0 <= m <= 0xD8:
+                i += 2
+                continue
+            if 0xC0 <= m <= 0xCF and m not in (0xC4, 0xC8, 0xCC):
+                h = (b[i + 5] << 8) | b[i + 6]
+                w = (b[i + 7] << 8) | b[i + 8]
+                return m, w, h
+            if m == 0xD9 or m == 0xDA:
+                return None    # SOF 전에 이미지 끝/스캔 시작
+            i += 2 + ((b[i + 2] << 8) | b[i + 3])
+    except Exception:
+        return None
+    return None
 
 
 def _korean_font(lcd):

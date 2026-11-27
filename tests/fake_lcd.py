@@ -88,6 +88,17 @@ class FakeLcd(_Recorder):
         super().__init__(w, h)
         self.canvas_ok = canvas_ok
         self.canvases = []
+        self.jpg_error = None   # 예외 객체를 넣으면 drawJpg가 그 예외를 낸다
+
+    def drawJpg(self, img, x=0, y=0, maxW=0, maxH=0, offX=0, offY=0, scaleX=1.0, scaleY=0.0):
+        # 기기처럼 bytes를 받고 None을 돌려준다. 기록에는 bytes 대신 길이를 남긴다.
+        if self.jpg_error is not None:
+            raise self.jpg_error
+        self._rec("drawJpg", len(img), x, y, maxW, maxH, offX, offY, scaleX, scaleY)
+        return None
+
+    def jpgs(self):
+        return [c for c in self.calls if c[0] == "drawJpg"]
 
     def setRotation(self, r):
         self._w, self._h = max(self._w, self._h), min(self._w, self._h)

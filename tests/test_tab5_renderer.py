@@ -434,3 +434,166 @@ def test_scroll_and_interpolation_in_same_tick():
     assert r.tick(500) is True
     assert r.offset() > 0
     assert "1:06 / 3:20" in lcd.strings()
+
+
+# ---- 앨범 이미지 ----
+from tests.fake_jpeg import make_jpeg
+
+ART = LAYOUT["art"]
+
+
+def _art_np(track_id="t1", art_url="https://i/a300", **kw):
+    np = _np(track_id=track_id, **kw)
+    np["art_url"] = art_url
+    return np
+
+
+def _art_fills(lcd):
+    return [c for c in lcd.calls if c[0] == "fillRect" and c[1:5] == (ART["x"], ART["y"], ART["w"], ART["h"])]
+
+
+def test_jpeg_sof_baseline_progressive_and_garbage():
+    assert R.jpeg_sof(make_jpeg(300, 300)) == (0xC0, 300, 300)
+    assert R.jpeg_sof(make_jpeg(640, 320, 0xC2)) == (0xC2, 640, 320)
+    assert R.jpeg_sof(b"<html>not found</html>") is None
+    assert R.jpeg_sof(b"") is None
+    assert R.jpeg_sof(bytes([0xFF, 0xD8, 0xFF, 0xE0, 0xFF])) is None   # 잘린 파일
+
+
+def test_new_track_requests_art_once_and_shows_placeholder():
+    r, lcd = _renderer()
+    r.render(_art_np())
+    assert len(_art_fills(lcd)) == 1 and lcd.jpgs() == []
+    assert r.take_art_request() == "https://i/a300"
+    assert r.take_art_request() is None
+
+
+def test_no_art_url_no_request():
+    r, _ = _renderer()
+    r.render(_art_np(art_url=""))
+    assert r.take_art_request() is None
+
+
+def test_show_art_scales_300_to_box_and_caches():
+    r, lcd = _renderer()
+    r.render(_art_np())
+    url = r.take_art_request()
+    lcd.reset()
+    data = make_jpeg(300, 300, size=47822)
+    assert r.show_art(url, data) == (300, 300)
+    assert lcd.jpgs() == [("drawJpg", 47822, ART["x"], ART["y"], ART["w"], ART["h"], 0, 0, 1.6, 1.6)]
+    assert lcd.names()[0] == "startWrite" and lcd.names()[-1] == "endWrite"
+
+
+def test_show_art_640_is_075_and_non_square_is_centered():
+    r, lcd = _renderer()
+    r.render(_art_np())
+    r.show_art(r.take_art_request(), make_jpeg(640, 640))
+    assert lcd.jpgs()[-1][8:] == (0.75, 0.75)
+    r.render(_art_np(track_id="t2", art_url="https://i/wide"))
+    lcd.reset()
+    r.show_art(r.take_art_request(), make_jpeg(640, 320))
+    _, _, x, y, _, _, _, _, sx, _ = lcd.jpgs()[0]
+    assert sx == 0.75 and x == ART["x"] and y == ART["y"] + (ART["h"] - 240) // 2
+
+
+def test_pause_redraws_art_from_cache_without_request():
+    r, lcd = _renderer()
+    r.render(_art_np())
+    r.show_art(r.take_art_request(), make_jpeg())
+    lcd.reset()
+    r.render(_art_np(state="paused"))
+    assert len(lcd.jpgs()) == 1                 # 다시 받지 않고 캐시로 그린다
+    assert r.take_art_request() is None
+
+
+def test_status_and_error_then_same_track_uses_cache():
+    r, lcd = _renderer()
+    r.render(_art_np())
+    r.show_art(r.take_art_request(), make_jpeg())
+    r.status("Wi-Fi 연결 중")
+    r.render(_art_np(state="error", track_id=None, error="x"))
+    lcd.reset()
+    r.render(_art_np())
+    assert len(lcd.jpgs()) == 1 and r.take_art_request() is None
+
+
+def test_new_track_clears_old_art_and_drops_cache():
+    r, lcd = _renderer()
+    r.render(_art_np())
+    r.show_art(r.take_art_request(), make_jpeg())
+    lcd.reset()
+    r.render(_art_np(track_id="t2", art_url="https://i/b300"))
+    assert "clear" in lcd.names() and len(_art_fills(lcd)) == 1
+    assert lcd.jpgs() == []                     # 이전 곡 이미지를 그리지 않는다
+    assert r._art_data is None                  # 메모리에서 버렸다
+    assert r.take_art_request() == "https://i/b300"
+
+
+def test_same_album_next_track_uses_cache():
+    r, lcd = _renderer()
+    r.render(_art_np())
+    r.show_art(r.take_art_request(), make_jpeg())
+    lcd.reset()
+    r.render(_art_np(track_id="t2"))            # 같은 앨범 = 같은 art_url
+    assert len(lcd.jpgs()) == 1 and r.take_art_request() is None
+
+
+def test_stale_art_is_not_drawn():
+    r, lcd = _renderer()
+    r.render(_art_np())
+    url = r.take_art_request()
+    r.render(_art_np(track_id="t2", art_url="https://i/b300"))   # 받는 사이 곡이 바뀜
+    lcd.reset()
+    assert r.show_art(url, make_jpeg()) is None
+    assert lcd.calls == []
+    r.render(_art_np(track_id="t3", art_url=""))
+    assert r.show_art("https://i/b300", make_jpeg()) is None
+
+
+def test_stale_after_status():
+    r, lcd = _renderer()
+    r.render(_art_np())
+    url = r.take_art_request()
+    r.status("오류")
+    lcd.reset()
+    assert r.show_art(url, make_jpeg()) is None and lcd.calls == []
+
+
+def test_progressive_and_non_jpeg_raise_without_drawing():
+    r, lcd = _renderer()
+    r.render(_art_np())
+    url = r.take_art_request()
+    lcd.reset()
+    with pytest.raises(Exception) as e:
+        r.show_art(url, make_jpeg(640, 640, 0xC2))
+    assert "progressive" in str(e.value)
+    with pytest.raises(Exception) as e:
+        r.show_art(url, b"<html>")
+    assert "JPEG 아님" in str(e.value)
+    assert lcd.calls == []                      # 디코더를 부르지 않았다
+
+
+def test_draw_exception_restores_placeholder_and_no_retry():
+    r, lcd = _renderer()
+    r.render(_art_np())
+    url = r.take_art_request()
+    lcd.reset()
+    lcd.jpg_error = OSError("decode")
+    with pytest.raises(OSError):
+        r.show_art(url, make_jpeg())
+    assert len(_art_fills(lcd)) == 1 and lcd.names()[-1] == "endWrite"
+    assert r._art_data is None
+    lcd.jpg_error = None
+    r.render(_art_np(state="paused"))           # 같은 URL은 다시 받지 않는다
+    assert r.take_art_request() is None and lcd.jpgs() == []
+
+
+def test_failed_art_retried_on_next_different_track():
+    r, lcd = _renderer()
+    r.render(_art_np())
+    url = r.take_art_request()
+    with pytest.raises(Exception):
+        r.show_art(url, b"x")
+    r.render(_art_np(track_id="t2", art_url="https://i/b300"))
+    assert r.take_art_request() == "https://i/b300"

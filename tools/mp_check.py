@@ -148,6 +148,28 @@ _tk[0] = 500000
 r3.tick(33)
 check("interp clamp", lcd3.strings() == ["3:20 / 3:20"] and not r3.tick(33))
 check("default ticks", R._default_ticks_ms()() >= 0 and R._default_ticks_diff()(5, 2) == 3)
+
+# 앨범 이미지: SOF 판별, 1.6배, 캐시로 다시 그리기, progressive 거르기
+from tests.fake_jpeg import make_jpeg
+
+check("sof baseline", R.jpeg_sof(make_jpeg(300, 300)) == (0xC0, 300, 300))
+check("sof progressive", R.jpeg_sof(make_jpeg(640, 640, 0xC2))[0] == 0xC2 and R.jpeg_sof(b"<html>") is None)
+lcd4 = FakeLcd()
+r4 = R.Renderer(lcd=lcd4, ticks_ms=lambda: 0)
+r4.begin(layout.LAYOUT)
+_anp = model.make("fake", "playing", track_id="a", title="밤양갱", art_url="https://i/a", duration_ms=1000)
+r4.render(_anp)
+_u = r4.take_art_request()
+check("art request once", _u == "https://i/a" and r4.take_art_request() is None)
+check("art show 1.6", r4.show_art(_u, make_jpeg(300, 300)) == (300, 300) and lcd4.jpgs()[-1][8] == 1.6)
+r4.render(model.make("fake", "paused", track_id="a", title="밤양갱", art_url="https://i/a", duration_ms=1000))
+check("art cache redraw", len(lcd4.jpgs()) == 2)
+try:
+    r4.render(model.make("fake", "playing", track_id="b", art_url="https://i/p"))
+    r4.show_art(r4.take_art_request(), make_jpeg(640, 640, 0xC2))
+    check("art progressive raises", False)
+except Exception as ex:
+    check("art progressive raises", "progressive" in str(ex) and len(lcd4.jpgs()) == 2)
 r.status("Wi-Fi 연결 중")
 
 # registry: 이름으로 소스 고르기
