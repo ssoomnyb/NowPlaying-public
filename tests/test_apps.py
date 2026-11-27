@@ -297,7 +297,8 @@ def test_tab5_spotify_with_device_like_requests2(monkeypatch, capsys):
     assert "RT_FAKE" not in out and "CID_FAKE" not in out and "AT_FAKE" not in out
 
 
-def test_tab5_spotify_429_lowercase_retry_after(monkeypatch, capsys):
+def test_tab5_spotify_429_mixed_case_retry_after(monkeypatch, capsys):
+    # 기기 requests2는 헤더 이름을 서버가 보낸 그대로 둔다. 어댑터가 소문자로 맞춘다.
     app, _r2, env = _spotify_via_requests2(monkeypatch, (429, "", {"Retry-After": "7"}))
     app.run(None, env)
     assert "호출 제한, 7초 후 재시도" in env["lcd"].strings()

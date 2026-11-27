@@ -113,12 +113,12 @@ def test_form_encode_special_chars():
 
 
 def test_fake_requests2_matches_device():
-    # 기기에서 확인한 동작: dict 본문은 TypeError, 헤더는 소문자 키 dict
+    # 기기에서 확인한 동작: dict 본문은 TypeError, 헤더 키는 서버가 보낸 이름 그대로
     r2 = FakeRequests2({("POST", "https://t"): (200, "{}", {"Content-Type": "x", "Date": "d"})})
     with pytest.raises(TypeError) as e:
         r2.post("https://t", data={"a": "b"})
     assert "buffer protocol" in str(e.value)
-    assert r2.post("https://t", data="a=b").headers == {"content-type": "x", "date": "d"}
+    assert r2.post("https://t", data="a=b").headers == {"Content-Type": "x", "Date": "d"}
 
 
 def test_post_requests2_sends_encoded_str(monkeypatch):

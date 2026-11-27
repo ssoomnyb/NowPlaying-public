@@ -3,7 +3,8 @@
 실제 기기에서 확인한 동작만 흉내 낸다 (2026-11-28):
   - post(url, data={...})  -> TypeError: object with buffer protocol required
   - post(url, data="a=b", headers={"Content-Type": "application/x-www-form-urlencoded"}) -> 정상
-  - r.headers는 dict이고 키가 전부 소문자
+  - r.headers는 dict이고 키는 서버가 보낸 이름 그대로다
+    (api.spotify.com은 소문자, i.scdn.co는 Content-Length처럼 대소문자 섞임. 2026-11-28 확인)
 
 사용: sys.modules["requests2"] = FakeRequests2(routes)
   routes: {("POST", "https://host/path"): (status, text, headers), ...}  (쿼리는 빼고 적는다)
@@ -15,10 +16,7 @@ class Response:
     def __init__(self, status_code=200, text="", headers=None):
         self.status_code = status_code
         self.text = text
-        h = headers or {}
-        self.headers = {}
-        for k in h:
-            self.headers[str(k).lower()] = h[k]
+        self.headers = dict(headers or {})   # 키를 바꾸지 않는다(기기와 같게)
         self.closed = False
 
     def json(self):
