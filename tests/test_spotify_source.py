@@ -93,3 +93,12 @@ def test_500_raises():
         assert False, "should raise"
     except Exception as e:
         assert "spotify 500" in str(e)
+
+
+def test_header_lookup_is_case_insensitive():
+    from core.sources.spotify import _header
+    assert _header({"retry-after": "5"}, "retry-after") == "5"
+    assert _header({"Retry-After": "6"}, "retry-after") == "6"
+    assert _header({"RETRY-AFTER": "7"}, "Retry-After") == "7"
+    assert _header({}, "retry-after") is None
+    assert _header(None, "retry-after") is None

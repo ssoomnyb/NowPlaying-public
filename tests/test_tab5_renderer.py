@@ -1,0 +1,269 @@
+import importlib
+import sys
+import types
+
+import pytest
+
+from core.layout import LAYOUT
+from core.model import make
+from tests.fake_lcd import FakeLcd
+from targets.tab5 import renderer as R
+
+
+def _np(state="playing", track_id="t1", title="Song", **kw):
+    return make("fake", state, track_id=track_id, title=title,
+                artist=kw.get("artist", "Artist"), album=kw.get("album", "Album"),
+                progress_ms=kw.get("progress_ms", 65000),
+                duration_ms=kw.get("duration_ms", 200000),
+                error=kw.get("error"))
+
+
+def _renderer(**kw):
+    lcd = FakeLcd(**kw)
+    r = R.Renderer(lcd=lcd)
+    r.begin(LAYOUT)
+    lcd.reset()
+    return r, lcd
+
+
+# ---- import / 초기화 ----
+
+def test_import_without_m5_module():
+    assert "M5" not in sys.modules
+    assert R._DEFAULT_LCD is None
+    with pytest.raises(Exception):
+        R.Renderer()
+
+
+def test_import_picks_up_m5_lcd_when_present(monkeypatch):
+    fake_m5 = types.ModuleType("M5")
+    fake_m5.Lcd = FakeLcd()
+    monkeypatch.setitem(sys.modules, "M5", fake_m5)
+    mod = importlib.reload(R)
+    try:
+        assert mod._DEFAULT_LCD is fake_m5.Lcd
+        mod.Renderer().begin(LAYOUT)
+    finally:
+        monkeypatch.delitem(sys.modules, "M5")
+        importlib.reload(R)
+
+
+def test_begin_sets_korean_font_and_one_canvas():
+    lcd = FakeLcd()
+    r = R.Renderer(lcd=lcd)
+    r.begin(LAYOUT)
+    assert lcd.font == "AlibabaSansKR24"
+    assert len(lcd.canvases) == 1
+    t = LAYOUT["title"]
+    assert ("newCanvas", t["w"], t["h"], 16, True) in lcd.calls
+
+
+def test_begin_rotates_portrait_panel():
+    lcd = FakeLcd(w=720, h=1280)
+    R.Renderer(lcd=lcd).begin(LAYOUT)
+    assert "setRotation" in lcd.names()
+    assert lcd.width() == 1280
+
+
+# ---- render: 바뀔 때만 그린다 ----
+
+def test_render_draws_once_for_same_track_and_state():
+    r, lcd = _renderer()
+    assert r.render(_np()) is True
+    n = len(lcd.calls)
+    assert r.render(_np(progress_ms=70000)) is False
+    assert len(lcd.calls) == n
+    assert r.redraws == 1
+
+
+def test_render_redraws_on_track_change():
+    r, _ = _renderer()
+    r.render(_np(track_id="a"))
+    assert r.render(_np(track_id="b")) is True
+    assert r.redraws == 2
+
+
+def test_render_redraws_on_state_change():
+    r, lcd = _renderer()
+    r.render(_np(state="playing"))
+    lcd.reset()
+    assert r.render(_np(state="paused")) is True
+    assert any(s.startswith(R.MSG_PAUSED) for s in lcd.strings())
+
+
+def test_render_redraws_after_status():
+    r, _ = _renderer()
+    r.render(_np())
+    r.status("Wi-Fi 연결 중")
+    assert r.render(_np()) is True
+
+
+# ---- 상태별 출력 ----
+
+def test_playing_output():
+    r, lcd = _renderer()
+    r.render(_np(title="Song", artist="Artist", album="Album",
+                 progress_ms=65000, duration_ms=200000))
+    s = lcd.strings()
+    assert "Song" in s and "Artist" in s and "Album" in s
+    assert "1:05 / 3:20" in s
+    pb = LAYOUT["progress_bar"]
+    fill = int(pb["w"] * 65000 / 200000)
+    assert ("fillRect", pb["x"], pb["y"], fill, pb["h"], R.ACCENT) in lcd.calls
+    assert lcd.names()[0] == "startWrite" and lcd.names()[-1] == "endWrite"
+
+
+def test_idle_output():
+    r, lcd = _renderer()
+    r.render(make("fake", "idle"))
+    assert lcd.strings() == [R.MSG_IDLE]
+
+
+def test_error_output():
+    r, lcd = _renderer()
+    r.render(make("fake", "error", error="호출 제한, 60초 후 재시도"))
+    assert lcd.strings() == ["오류", "호출 제한, 60초 후 재시도"]
+
+
+def test_error_message_change_redraws():
+    r, _ = _renderer()
+    r.render(make("fake", "error", error="a"))
+    assert r.render(make("fake", "error", error="b")) is True
+
+
+def test_status_output():
+    r, lcd = _renderer()
+    r.status("인증 필요")
+    assert lcd.strings() == ["인증 필요"]
+
+
+def test_long_status_uses_body_size_instead_of_truncating():
+    r, lcd = _renderer()
+    msg = "인증 필요: PC에서 auth_spotify.py 실행"
+    r.status(msg)
+    assert lcd.strings() == [msg]
+
+
+# ---- 스크롤 ----
+
+def test_short_title_does_not_scroll():
+    r, lcd = _renderer()
+    r.render(_np(title="Short"))
+    lcd.reset()
+    assert r.tick(100) is False
+    assert r.offset() == 0
+    assert "push" not in lcd.canvases[0].names()
+
+
+def test_long_title_tick_moves_offset_and_pushes_canvas():
+    r, lcd = _renderer()
+    r.render(_np(title="A Very Long Song Title That Does Not Fit In The Box"))
+    canvas = lcd.canvases[0]
+    canvas.reset()
+    assert r.tick(500) is True
+    first = r.offset()
+    assert first == R.SCROLL_PX_PER_SEC // 2
+    r.tick(500)
+    assert r.offset() > first
+    assert canvas.names().count("push") == 2
+    t = LAYOUT["title"]
+    assert ("push", t["x"], t["y"]) in canvas.calls
+
+
+def test_scroll_offset_wraps():
+    r, _ = _renderer()
+    title = "B" * 60
+    r.render(_np(title=title))
+    loop = r._title_w + R.SCROLL_GAP
+    for _ in range(200):
+        r.tick(250)
+        assert 0 <= r.offset() < loop
+
+
+def test_track_change_resets_offset():
+    r, _ = _renderer()
+    r.render(_np(track_id="a", title="X" * 60))
+    r.tick(1000)
+    assert r.offset() > 0
+    r.render(_np(track_id="b", title="Y" * 60))
+    assert r.offset() == 0
+
+
+def test_long_title_without_canvas_is_truncated():
+    r, lcd = _renderer(canvas_ok=False)
+    title = "C" * 60
+    r.render(_np(title=title))
+    assert r.tick(500) is False
+    drawn = [s for s in lcd.strings() if s.startswith("C")][0]
+    assert drawn.endswith("...")
+    lcd.setTextSize(R.TITLE_SIZE)
+    assert lcd.textWidth(drawn) <= LAYOUT["title"]["w"]
+
+
+# ---- 한글 ----
+
+def test_korean_strings_do_not_raise():
+    r, lcd = _renderer()
+    np = _np(title="밤양갱 " * 10, artist="비비 (BIBI)", album="밤양갱")
+    r.render(np)
+    for _ in range(50):
+        r.tick(33)
+    r.render(make("fake", "error", error="네트워크 오류"))
+    r.status("Wi-Fi 연결 중")
+    assert "비비 (BIBI)" in lcd.strings()
+
+
+def test_korean_truncation_fits_box():
+    r, lcd = _renderer(canvas_ok=False)
+    r.render(_np(title="가나다라마바사아자차카타파하" * 3))
+    drawn = [s for s in lcd.strings() if s.startswith("가")][0]
+    lcd.setTextSize(R.TITLE_SIZE)
+    assert lcd.textWidth(drawn) <= LAYOUT["title"]["w"]
+
+
+# ---- update: 같은 곡이면 진행 바와 시간만 다시 그린다 ----
+
+def test_update_redraws_progress_only_for_same_track():
+    r, lcd = _renderer()
+    r.render(_np(progress_ms=65000))
+    lcd.reset()
+    assert r.update(_np(progress_ms=75000)) is True
+    assert "clear" not in lcd.names()                    # 화면 전체를 지우지 않는다
+    assert lcd.strings() == ["1:15 / 3:20"]              # 제목·가수는 다시 그리지 않는다
+    pb = LAYOUT["progress_bar"]
+    fill = int(pb["w"] * 75000 / 200000)
+    assert ("fillRect", pb["x"], pb["y"], fill, pb["h"], R.ACCENT) in lcd.calls
+    assert r.redraws == 1 and r.progress_draws == 1
+
+
+def test_update_skips_when_progress_unchanged():
+    r, lcd = _renderer()
+    r.render(_np(state="paused"))
+    lcd.reset()
+    assert r.update(_np(state="paused")) is False
+    assert lcd.calls == []
+
+
+def test_update_ignores_new_track_and_error_and_idle():
+    r, lcd = _renderer()
+    r.render(_np())
+    lcd.reset()
+    assert r.update(_np(track_id="t2")) is False         # 새 곡은 render가 그린다
+    assert r.update(_np(state="error", track_id=None, error="x")) is False
+    assert r.update(make("fake", "idle")) is False
+    assert lcd.calls == []
+
+
+def test_update_before_first_render_does_nothing():
+    r, lcd = _renderer()
+    assert r.update(_np()) is False
+    assert lcd.calls == []
+
+
+def test_update_after_status_does_nothing():
+    r, lcd = _renderer()
+    r.render(_np())
+    r.status("Wi-Fi 연결 중")
+    lcd.reset()
+    assert r.update(_np(progress_ms=80000)) is False
+    assert lcd.calls == []

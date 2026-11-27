@@ -69,6 +69,92 @@ def test_on_change_called_on_track_change():
     assert len(changes) == 2
 
 
+class _ProgressSource:
+    """같은 곡, progress만 늘어난다."""
+    id = "fake"
+
+    def fetch(self, now):
+        return make("fake", "playing", track_id="same",
+                    progress_ms=int(now * 1000), fetched_at=now)
+
+
+def test_on_fetch_called_every_tick_on_change_only_on_change():
+    fetched, changes = [], []
+    engine = Engine(_ProgressSource(), _clock_seq(1, 11, 21), changes.append,
+                    on_fetch=fetched.append)
+    engine.tick()
+    engine.tick()
+    engine.tick()
+    assert len(fetched) == 3
+    assert len(changes) == 1
+    assert [np["progress_ms"] for np in fetched] == [1000, 11000, 21000]
+    assert fetched[-1]["fetched_at"] == 21
+
+
+def test_on_fetch_receives_error_np():
+    fetched = []
+    engine = Engine(_ErrorSource(), _clock_seq(1, 2), lambda np: None,
+                    on_fetch=fetched.append)
+    engine.tick()
+    engine.tick()
+    assert [np["state"] for np in fetched] == ["error", "error"]
+
+
+def test_on_fetch_not_called_while_rate_limited():
+    fetched = []
+    engine = Engine(_RateLimitedSource(), _clock_seq(1, 2), lambda np: None,
+                    on_fetch=fetched.append)
+    engine.tick()   # 조회 → RateLimited → error np
+    engine.tick()   # 대기 중이라 조회 안 함
+    assert len(fetched) == 1
+
+
+def test_on_fetch_exception_does_not_stop_engine():
+    logs, changes = [], []
+
+    def bad_fetch(np):
+        raise ValueError("fetch cb")
+
+    engine = Engine(_ProgressSource(), _clock_seq(1, 11), changes.append,
+                    log=logs.append, on_fetch=bad_fetch)
+    assert engine.tick() is not None
+    assert engine.tick() is not None
+    assert len(changes) == 1   # on_change는 계속 정상 동작
+    assert any("on_fetch 오류: ValueError fetch cb" in line for line in logs)
+
+
+def test_on_change_exception_retried_next_tick():
+    calls = []
+
+    def flaky_change(np):
+        calls.append(np["track_id"])
+        if len(calls) == 1:
+            raise RuntimeError("draw failed")
+
+    logs = []
+    engine = Engine(_ProgressSource(), _clock_seq(1, 11, 21), flaky_change, log=logs.append)
+    engine.tick()   # 실패 → 엔진은 계속, _last는 그대로
+    engine.tick()   # 다시 on_change → 성공
+    engine.tick()   # 같은 곡이라 호출 안 함
+    assert calls == ["same", "same"]
+    assert any("on_change 오류: RuntimeError draw failed" in line for line in logs)
+
+
+def test_callback_exception_without_log_is_silent():
+    def bad(np):
+        raise Exception("x")
+
+    engine = Engine(_ProgressSource(), _clock_seq(1, 11), bad, on_fetch=bad)
+    engine.tick()
+    engine.tick()
+
+
+def test_on_fetch_optional():
+    np = make("fake", "playing", track_id="1")
+    engine = Engine(_FixedSource(np), _clock_seq(1), lambda _: None)
+    assert engine.tick() is np
+
+
 def test_error_source_creates_error_np():
     changes = []
     engine = Engine(_ErrorSource(), _clock_seq(1), changes.append)
@@ -148,3 +234,10 @@ def test_429_next_wait_uses_retry_after():
     engine = Engine(_RateLimitedSource(), _clock_seq(1), lambda np: None)
     engine.tick()
     assert engine.next_wait() == 60
+
+
+def test_log_line_includes_error_message():
+    logs = []
+    engine = Engine(_ErrorSource(), _clock_seq(1), lambda np: None, log=logs.append)
+    engine.tick()
+    assert logs[0].endswith("error=boom")
