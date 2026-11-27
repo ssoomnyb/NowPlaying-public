@@ -10,12 +10,15 @@
 #   secrets_path  Spotify 토큰을 읽고 쓸 파일 (없으면 /flash/secrets/spotify.json).
 #                 "/flash/config.json"이면 아래 두 키를 이 파일에서 읽고, 토큰이 바뀌면 이 파일에 다시 쓴다.
 #   client_id, refresh_token  Spotify (core/sources/spotify.py가 읽는 이름)
+#   art_px        앨범 이미지 선호 너비(px). 없으면 300 (480칸에 1.6배. 640보다 받기·그리기가 0.6초 빠르고
+#                 기기에서 화질 차이가 느껴지지 않았다, 2026-11-28)
 #   debug         true면 Wi-Fi, HTTP, 엔진 로그를 print로 남긴다 (없으면 true)
 import time
 
 CONFIG_PATH = "/flash/config.json"
 SECRETS_PATH = "/flash/secrets/spotify.json"
 DEFAULT_SOURCE = "spotify"
+ART_PX = 300
 FRAME_MS = 33   # 제목 스크롤 프레임 간격(약 30fps)
 
 
@@ -138,6 +141,7 @@ def _run(config, env, box):
             "store_read": store_read,
             "store_write": store_write,
             "secrets_path": config.get("secrets_path") or SECRETS_PATH,
+            "art_px": config.get("art_px") or ART_PX,
         })
     except Exception as e:
         renderer.status(str(e)[:64])

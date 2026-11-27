@@ -136,3 +136,50 @@ def test_registry_passes_clock_to_spotify():
                                   "store_write": lambda p, d: None, "clock": clock})
     assert src._clock is clock
     assert src._secrets_path == "secrets/spotify.json"
+
+
+# ---- 앨범 이미지 고르기 ----
+from core.sources.spotify import pick_image
+
+_IMGS = [  # 일부러 순서를 섞는다
+    {"url": "u300", "width": 300, "height": 300},
+    {"url": "u64", "width": 64, "height": 64},
+    {"url": "u640", "width": 640, "height": 640},
+]
+
+
+def test_pick_image_without_want_is_largest():
+    assert pick_image(_IMGS) == "u640"
+
+
+def test_pick_image_smallest_at_least_want():
+    assert pick_image(_IMGS, 300) == "u300"
+    assert pick_image(_IMGS, 200) == "u300"
+    assert pick_image(_IMGS, 480) == "u640"
+    assert pick_image(_IMGS, 64) == "u64"
+
+
+def test_pick_image_falls_back_to_largest_when_all_smaller():
+    assert pick_image(_IMGS, 1000) == "u640"
+
+
+def test_pick_image_missing_width_or_url_and_empty():
+    assert pick_image([{"url": "a"}], 300) == "a"
+    assert pick_image([{"url": "", "width": 640}, {"url": "b", "width": 64}], 300) == "b"
+    assert pick_image([], 300) == ""
+    assert pick_image(None) == ""
+
+
+def test_fetch_uses_art_px():
+    item = dict(_TRACK, album={"name": "A", "images": _IMGS})
+    src = _source([(200, _body(item=item), {}), (200, _body(item=item), {})])
+    assert src.fetch(1.0)["art_url"] == "u640"      # PC 허브(웹): 가장 큰 것
+    src._art_px = 300
+    assert src.fetch(1.0)["art_url"] == "u300"      # Tab5
+
+
+def test_registry_passes_art_px():
+    from core.sources.registry import load_source
+    src = load_source("spotify", {"http": {}, "store_read": lambda p: {},
+                                  "store_write": lambda p, d: None, "art_px": 300})
+    assert src._art_px == 300

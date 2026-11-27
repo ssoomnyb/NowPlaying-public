@@ -303,3 +303,19 @@ def test_tab5_spotify_429_mixed_case_retry_after(monkeypatch, capsys):
     app.run(None, env)
     assert "호출 제한, 7초 후 재시도" in env["lcd"].strings()
     assert "error=호출 제한, 7초 후 재시도" in capsys.readouterr().out
+
+
+def test_tab5_spotify_passes_art_px(monkeypatch):
+    import json as _j
+    playing = _j.dumps({"is_playing": True, "progress_ms": 0, "item": {
+        "id": "t", "name": "n", "duration_ms": 1000, "artists": [],
+        "album": {"name": "a", "images": [{"url": "u640", "width": 640}, {"url": "u300", "width": 300}]}}})
+    app, _r2, env = _spotify_via_requests2(monkeypatch, (200, playing, {}))
+    engine = app.run(None, env)
+    assert engine._source._art_px == app.ART_PX == 300
+    assert engine._last["art_url"] == "u300"
+
+    app, _r2, env = _spotify_via_requests2(monkeypatch, (200, playing, {}))
+    base = env["store_read"]
+    env["store_read"] = lambda p: dict(base(p), art_px=640) if p == app.CONFIG_PATH else {}
+    assert app.run(None, env)._last["art_url"] == "u640"

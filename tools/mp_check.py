@@ -95,6 +95,11 @@ s3 = spotify.SpotifySource({"get": _slow_get, "post": _post},
                            lambda p: {"refresh_token": "r"}, lambda p, d: None, clock=lambda: _t[0])
 check("spotify fetched_at response time", s3.fetch(100)["fetched_at"] == 102)
 
+_imgs = [{"url": "u300", "width": 300}, {"url": "u64", "width": 64}, {"url": "u640", "width": 640}]
+check("pick_image largest", spotify.pick_image(_imgs) == "u640")
+check("pick_image want 300", spotify.pick_image(_imgs, 300) == "u300")
+check("pick_image fallback", spotify.pick_image(_imgs, 1000) == "u640" and spotify.pick_image(None, 300) == "")
+
 
 def _get500(url, headers=None):
     return 500, "", {}
