@@ -195,27 +195,48 @@ class _FakeResp:
         pass
 
 
-class _FakeLib:
-    def __init__(self):
-        self.posted = None
+# 가짜 requests2: 기기에서 확인한 대로 dict 본문은 TypeError, 응답 헤더는 소문자 키
+from tests.fake_requests2 import FakeRequests2
 
-    def get(self, url, headers=None):
-        return _FakeResp()
+try:
+    FakeRequests2().post("https://t", data={"a": "b"})
+    check("fake requests2 rejects dict", False)
+except TypeError as ex:
+    check("fake requests2 rejects dict", "buffer protocol" in str(ex))
 
-    def post(self, url, data=None, headers=None):
-        self.posted = data
-        return _FakeResp()
-
-
-_fl = _FakeLib()
+_fl = FakeRequests2({("GET", "https://x"): (429, "", {"Retry-After": "7"}),
+                     ("POST", "https://t"): (200, "{}")})
 sys.modules["requests2"] = _fl
 A._reset()
 check("requests2 picked", A.http_get("https://x")[2] == {"retry-after": "7"} and A._http["name"] == "requests2")
-_d = {"refresh_token": "a+b/c="}
-A.http_post("https://t", data=_d)
-check("requests2 gets dict", _fl.posted is _d)
+A.http_post("https://t", data={"refresh_token": "a+b/c="})
+_m, _u, _body, _hdrs = _fl.calls[-1]
+check("requests2 gets encoded str", _body == "refresh_token=a%2Bb%2Fc%3D"
+      and _hdrs["Content-Type"] == "application/x-www-form-urlencoded")
 del sys.modules["requests2"]
 A._reset()
+
+# spotify 한 tick: 실제 어댑터 + 가짜 requests2 (기기에서 실패한 흐름)
+_playing = json.dumps({"is_playing": True, "progress_ms": 1000,
+                       "item": {"id": "t9", "name": "밤양갱", "duration_ms": 200000,
+                                "artists": [{"name": "비비"}], "album": {"name": "A", "images": []}}})
+_fl2 = FakeRequests2({
+    ("POST", "https://accounts.spotify.com/api/token"): (200, json.dumps({"access_token": "AT"})),
+    ("GET", "https://api.spotify.com/v1/me/player/currently-playing"): (200, _playing),
+})
+sys.modules["requests2"] = _fl2
+A._reset()
+_cfg = {"source": "spotify", "client_id": "C", "refresh_token": "R+/=", "secrets_path": "/flash/config.json"}
+lcd10 = FakeLcd()
+tab5_app.run(None, {
+    "lcd": lcd10, "store_read": lambda p: dict(_cfg) if p == "/flash/config.json" else {},
+    "store_write": lambda p, d: None, "clock": lambda: 1000, "loop": _one,
+    "connect_wifi": lambda s, p: True,
+})
+check("spotify via requests2", "밤양갱" in lcd10.strings() and len(_fl2.calls) == 2)
+del sys.modules["requests2"]
+A._reset()
+
 check("form encode", sorted(A.form_encode({"a": "x+y/z=w", "b": "한 글"}).split("&"))
       == ["a=x%2By%2Fz%3Dw", "b=%ED%95%9C+%EA%B8%80"])
 

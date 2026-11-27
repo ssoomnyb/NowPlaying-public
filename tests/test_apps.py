@@ -232,3 +232,55 @@ def test_tab5_engine_log_on_by_default(capsys):
     from targets.tab5 import app
     app.run({"source": "fake"}, _tab5_env())
     assert "track_id=fake-1" in capsys.readouterr().out
+
+
+# ---- 실제 어댑터 + 기기처럼 동작하는 가짜 requests2로 spotify 한 tick ----
+
+def _spotify_via_requests2(monkeypatch, get_route):
+    import json as _j
+    from targets.tab5 import app, adapters
+    from tests.fake_requests2 import FakeRequests2
+    adapters._reset()
+    r2 = FakeRequests2({
+        ("POST", "https://accounts.spotify.com/api/token"):
+            (200, _j.dumps({"access_token": "AT_FAKE"}), {"Content-Type": "application/json"}),
+        ("GET", "https://api.spotify.com/v1/me/player/currently-playing"): get_route,
+    })
+    monkeypatch.setitem(sys.modules, "requests2", r2)
+    env = _tab5_env()
+    del env["http"]   # 실제 targets.tab5.adapters를 탄다
+    cfg = {"source": "spotify", "ssid": "S", "password": "P", "client_id": "CID_FAKE",
+           "refresh_token": "RT_FAKE+/=", "secrets_path": app.CONFIG_PATH}
+    env["store_read"] = lambda p: dict(cfg) if p == app.CONFIG_PATH else {}
+    env["store_write"] = lambda p, d: None
+    return app, r2, env
+
+
+def test_tab5_spotify_with_device_like_requests2(monkeypatch, capsys):
+    import json as _j
+    playing = _j.dumps({
+        "is_playing": True, "progress_ms": 1000,
+        "item": {"id": "t1", "name": "밤양갱", "duration_ms": 200000,
+                 "artists": [{"name": "비비"}], "album": {"name": "밤양갱", "images": []}},
+    })
+    app, r2, env = _spotify_via_requests2(monkeypatch, (200, playing, {"Content-Type": "application/json"}))
+    assert app.run(None, env) is not None
+    # dict를 넘겼다면 가짜 requests2가 TypeError를 냈을 것: 본문은 인코딩된 문자열
+    method, _url, body, headers = r2.calls[0]
+    assert method == "POST" and isinstance(body, str)
+    assert "refresh_token=RT_FAKE%2B%2F%3D" in body and "client_id=CID_FAKE" in body
+    assert headers["Content-Type"] == "application/x-www-form-urlencoded"
+    assert "밤양갱" in env["lcd"].strings()
+    out = capsys.readouterr().out
+    assert "[app] 시각 " in out
+    assert "[http] POST https://accounts.spotify.com/api/token -> 200" in out
+    assert "[http] GET https://api.spotify.com/v1/me/player/currently-playing -> 200" in out
+    assert "track_id=t1" in out
+    assert "RT_FAKE" not in out and "CID_FAKE" not in out and "AT_FAKE" not in out
+
+
+def test_tab5_spotify_429_lowercase_retry_after(monkeypatch, capsys):
+    app, _r2, env = _spotify_via_requests2(monkeypatch, (429, "", {"Retry-After": "7"}))
+    app.run(None, env)
+    assert "호출 제한, 7초 후 재시도" in env["lcd"].strings()
+    assert "error=호출 제한, 7초 후 재시도" in capsys.readouterr().out

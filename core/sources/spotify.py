@@ -47,7 +47,7 @@ class SpotifySource(Source):
             return make(self.id, "idle", fetched_at=now)
 
         if status == 429:
-            ra = headers.get("retry-after")
+            ra = _header(headers, "retry-after")
             wait = int(ra) if ra else 30
             self._last_retry_after = wait
             raise RateLimited(wait)
@@ -77,6 +77,21 @@ class SpotifySource(Source):
         if "refresh_token" in resp:
             data["refresh_token"] = resp["refresh_token"]
             self._store_write(self._secrets_path, data)
+
+
+def _header(headers, name):
+    # 대소문자 구분 없이 헤더 값을 찾는다. 어댑터마다 키 모양이 다를 수 있다
+    # (requests2: 소문자 dict, CPython requests: 대소문자 무관 dict, 가짜 HTTP: 아무 모양).
+    if not headers:
+        return None
+    v = headers.get(name)
+    if v is not None:
+        return v
+    name = name.lower()
+    for k in headers:
+        if str(k).lower() == name:
+            return headers[k]
+    return None
 
 
 def _parse(body, source_id, now):

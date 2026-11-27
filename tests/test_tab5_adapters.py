@@ -4,6 +4,7 @@ import types
 import pytest
 
 from targets.tab5 import adapters as A
+from tests.fake_requests2 import FakeRequests2
 
 
 class _Resp:
@@ -57,7 +58,7 @@ def test_no_http_module_short_message():
 
 
 def test_picks_requests2_first(monkeypatch, capsys):
-    r2 = _fake_lib("requests2")
+    r2 = FakeRequests2({("GET", "https://x"): (200, "{}")})
     monkeypatch.setitem(sys.modules, "requests2", r2)
     monkeypatch.setitem(sys.modules, "urequests", _fake_lib("urequests"))
     A.http_get("https://x")
@@ -111,12 +112,44 @@ def test_form_encode_special_chars():
     assert A.form_encode({"한": "글"}) == "%ED%95%9C=%EA%B8%80"
 
 
-def test_post_requests2_passes_dict(monkeypatch):
-    r2 = _fake_lib("requests2")
+def test_fake_requests2_matches_device():
+    # 기기에서 확인한 동작: dict 본문은 TypeError, 헤더는 소문자 키 dict
+    r2 = FakeRequests2({("POST", "https://t"): (200, "{}", {"Content-Type": "x", "Date": "d"})})
+    with pytest.raises(TypeError) as e:
+        r2.post("https://t", data={"a": "b"})
+    assert "buffer protocol" in str(e.value)
+    assert r2.post("https://t", data="a=b").headers == {"content-type": "x", "date": "d"}
+
+
+def test_post_requests2_sends_encoded_str(monkeypatch):
+    r2 = FakeRequests2({("POST", "https://t"): (200, "{}")})
     monkeypatch.setitem(sys.modules, "requests2", r2)
-    data = {"grant_type": "refresh_token", "refresh_token": "a+b/c="}
-    A.http_post("https://t", data=data)
-    assert r2.calls[0][2] is data
+    status, _, _ = A.http_post("https://t", data={"grant_type": "refresh_token", "refresh_token": "a+b/c="})
+    assert status == 200
+    _, _, body, headers = r2.calls[0]
+    assert body == "grant_type=refresh_token&refresh_token=a%2Bb%2Fc%3D"
+    assert headers["Content-Type"] == "application/x-www-form-urlencoded"
+
+
+def test_post_replaces_caller_content_type_case_insensitively(monkeypatch):
+    r2 = FakeRequests2({("POST", "https://t"): (200, "{}")})
+    monkeypatch.setitem(sys.modules, "requests2", r2)
+    A.http_post("https://t", data={"a": "b"}, headers={"content-type": "text/plain", "X-Y": "1"})
+    headers = r2.calls[0][3]
+    assert headers == {"Content-Type": "application/x-www-form-urlencoded", "X-Y": "1"}
+
+
+def test_post_str_body_passed_through(monkeypatch):
+    r2 = FakeRequests2({("POST", "https://t"): (200, "{}")})
+    monkeypatch.setitem(sys.modules, "requests2", r2)
+    A.http_post("https://t", data="raw=1", headers={"Content-Type": "text/plain"})
+    assert r2.calls[0][2] == "raw=1" and r2.calls[0][3] == {"Content-Type": "text/plain"}
+
+
+def test_requests2_lowercase_headers_kept(monkeypatch):
+    r2 = FakeRequests2({("GET", "https://x"): (429, "", {"Retry-After": "7"})})
+    monkeypatch.setitem(sys.modules, "requests2", r2)
+    assert A.http_get("https://x")[2] == {"retry-after": "7"}
 
 
 def test_post_urequests_encodes_body(monkeypatch):
@@ -124,7 +157,7 @@ def test_post_urequests_encodes_body(monkeypatch):
     monkeypatch.setitem(sys.modules, "urequests", u)
     A.http_post("https://t", data={"grant_type": "refresh_token", "refresh_token": "a+b/c="})
     _, _, body, headers = u.calls[0]
-    assert body == b"grant_type=refresh_token&refresh_token=a%2Bb%2Fc%3D"
+    assert body == "grant_type=refresh_token&refresh_token=a%2Bb%2Fc%3D"
     assert headers["Content-Type"] == "application/x-www-form-urlencoded"
 
 

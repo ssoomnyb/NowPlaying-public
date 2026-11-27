@@ -67,6 +67,8 @@ def form_encode(data):
 
 
 def _lower_headers(r):
+    # requests2는 소문자 키 dict(기기 확인), CPython requests는 대소문자 무관 dict.
+    # 어느 쪽이든 소문자 키 dict로 맞춰 돌려준다.
     h = getattr(r, "headers", None) or {}
     return {str(k).lower(): v for k, v in h.items()}
 
@@ -100,15 +102,22 @@ def http_get(url, headers=None):
 
 
 def http_post(url, data=None, headers=None):
-    lib, name = http_lib()
-    hdrs = {"Content-Type": "application/x-www-form-urlencoded"}
+    lib, _name = http_lib()
+    hdrs = {}
     if headers:
         hdrs.update(headers)
     if isinstance(data, dict):
-        # requests2는 dict를 받아 form으로 인코딩한다(문서). 나머지는 직접 인코딩한다.
-        body = data if name == "requests2" else form_encode(data).encode()
+        # requests2(UiFlow2 V2.5.5)에 dict를 넘기면 문서와 달리
+        # "TypeError: object with buffer protocol required"가 난다(기기 확인).
+        # 직접 URL 인코딩한 문자열을 넘기면 서버가 form으로 정상 수신한다(기기 확인).
+        # 모든 HTTP 모듈에 같은 방식(str 본문 + form Content-Type)을 쓴다.
+        body = form_encode(data)
+        for k in list(hdrs):
+            if k.lower() == "content-type":
+                del hdrs[k]
+        hdrs["Content-Type"] = "application/x-www-form-urlencoded"
     else:
-        body = data or b""
+        body = data or ""
     return _call("POST", lib.post, url, data=body, headers=hdrs)
 
 
