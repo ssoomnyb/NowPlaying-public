@@ -59,7 +59,9 @@ class Renderer:
         self._title_w = 0
         self._scrolling = False
         self._offset = 0.0
+        self._last_prog = None   # 마지막으로 그린 (state, progress_ms, duration_ms)
         self.redraws = 0
+        self.progress_draws = 0
 
     # ---- 인터페이스 ----
 
@@ -89,6 +91,25 @@ class Renderer:
         self.redraws += 1
         return True
 
+    def update(self, np):
+        # 매 조회 결과(on_fetch). 같은 곡·상태면 진행 바와 시간만 다시 그린다.
+        # 곡이나 상태가 바뀐 경우는 뒤이어 오는 render(on_change)가 전체를 그린다.
+        key = (np.get("state"), np.get("track_id"), np.get("error"))
+        if key != self._last_key:
+            return False
+        state = np.get("state")
+        if state not in ("playing", "paused") or not np.get("track_id"):
+            return False
+        prog = (state, np.get("progress_ms") or 0, np.get("duration_ms") or 0)
+        if prog == self._last_prog:
+            return False
+        lcd = self._lcd
+        lcd.startWrite()
+        self._draw_progress(np, state)
+        lcd.endWrite()
+        self.progress_draws += 1
+        return True
+
     def tick(self, ms):
         if not self._scrolling:
             return False
@@ -101,6 +122,7 @@ class Renderer:
         lcd = self._lcd
         self._scrolling = False
         self._last_key = None   # 다음 render는 무조건 다시 그린다
+        self._last_prog = None
         msg = str(msg)
         _, _, w, _ = self._box("title")
         # 제목 크기로 칸에 안 들어가면 본문 크기로 줄인다(경로 같은 긴 문구가 잘리지 않게)
@@ -169,6 +191,7 @@ class Renderer:
         state = np.get("state")
         self._scrolling = False
         self._offset = 0.0
+        self._last_prog = None
         lcd.startWrite()
         lcd.clear(BG)
         if state == "error":
@@ -196,7 +219,10 @@ class Renderer:
 
         self._text_in_box("artist", np.get("artist") or "", SUB, BODY_SIZE)
         self._text_in_box("album", np.get("album") or "", DIM, BODY_SIZE)
+        self._draw_progress(np, state)
 
+    def _draw_progress(self, np, state):
+        lcd = self._lcd
         px, py, pw, ph = self._box("progress_bar")
         dur = np.get("duration_ms") or 0
         prog = np.get("progress_ms") or 0
@@ -210,6 +236,7 @@ class Renderer:
         if state == "paused":
             t = MSG_PAUSED + "  " + t
         self._text_in_box("time", t, SUB, BODY_SIZE, fit=False)
+        self._last_prog = (state, prog, dur)
 
     def _draw_title_scroll(self):
         c = self._title_canvas

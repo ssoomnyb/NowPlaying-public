@@ -219,3 +219,51 @@ def test_korean_truncation_fits_box():
     drawn = [s for s in lcd.strings() if s.startswith("가")][0]
     lcd.setTextSize(R.TITLE_SIZE)
     assert lcd.textWidth(drawn) <= LAYOUT["title"]["w"]
+
+
+# ---- update: 같은 곡이면 진행 바와 시간만 다시 그린다 ----
+
+def test_update_redraws_progress_only_for_same_track():
+    r, lcd = _renderer()
+    r.render(_np(progress_ms=65000))
+    lcd.reset()
+    assert r.update(_np(progress_ms=75000)) is True
+    assert "clear" not in lcd.names()                    # 화면 전체를 지우지 않는다
+    assert lcd.strings() == ["1:15 / 3:20"]              # 제목·가수는 다시 그리지 않는다
+    pb = LAYOUT["progress_bar"]
+    fill = int(pb["w"] * 75000 / 200000)
+    assert ("fillRect", pb["x"], pb["y"], fill, pb["h"], R.ACCENT) in lcd.calls
+    assert r.redraws == 1 and r.progress_draws == 1
+
+
+def test_update_skips_when_progress_unchanged():
+    r, lcd = _renderer()
+    r.render(_np(state="paused"))
+    lcd.reset()
+    assert r.update(_np(state="paused")) is False
+    assert lcd.calls == []
+
+
+def test_update_ignores_new_track_and_error_and_idle():
+    r, lcd = _renderer()
+    r.render(_np())
+    lcd.reset()
+    assert r.update(_np(track_id="t2")) is False         # 새 곡은 render가 그린다
+    assert r.update(_np(state="error", track_id=None, error="x")) is False
+    assert r.update(make("fake", "idle")) is False
+    assert lcd.calls == []
+
+
+def test_update_before_first_render_does_nothing():
+    r, lcd = _renderer()
+    assert r.update(_np()) is False
+    assert lcd.calls == []
+
+
+def test_update_after_status_does_nothing():
+    r, lcd = _renderer()
+    r.render(_np())
+    r.status("Wi-Fi 연결 중")
+    lcd.reset()
+    assert r.update(_np(progress_ms=80000)) is False
+    assert lcd.calls == []

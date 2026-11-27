@@ -155,6 +155,6 @@ def _run(config, env, box):
         renderer.status("인증 필요: PC에서 auth_spotify.py 실행")
         return None
 
-    engine = Engine(source, clock, renderer.render, log=log)
+    engine = Engine(source, clock, renderer.render, log=log, on_fetch=renderer.update)
     env.get("loop", _loop)(engine, renderer)
     return engine

@@ -58,6 +58,24 @@ def test_tab5_run_fake_one_tick():
     assert wifi == []   # fake는 Wi-Fi를 쓰지 않는다
 
 
+def test_tab5_progress_updates_on_each_fetch_same_track():
+    from targets.tab5 import app
+    t = [1000]
+
+    def two_ticks(engine, renderer):
+        engine.tick()
+        t[0] += 10
+        engine.tick()
+
+    env = _tab5_env(clock=lambda: t[0], loop=two_ticks)
+    engine = app.run({"source": "fake"}, env)
+    assert engine is not None
+    strings = env["lcd"].strings()
+    assert "0:00 / 3:20" in strings
+    assert "0:10 / 3:20" in strings              # 두 번째 조회(같은 곡)에도 시간이 바뀐다
+    assert strings.count("Blinding Lights") == 1  # 제목은 한 번만 그린다
+
+
 def test_tab5_run_reads_config_from_store():
     from targets.tab5 import app
     env = _tab5_env()

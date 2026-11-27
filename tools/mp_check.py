@@ -108,6 +108,11 @@ check("render once", r.render(model.make("fake", "playing", track_id="a", title=
                                          duration_ms=1000)))
 check("render skip", not r.render(model.make("fake", "playing", track_id="a", title="밤양갱 " * 10)))
 check("tick scroll", r.tick(500) and r.offset() > 0)
+lcd.reset()
+check("update progress", r.update(model.make("fake", "playing", track_id="a", title="밤양갱 " * 10,
+                                            progress_ms=500, duration_ms=1000)))
+check("update no clear", "clear" not in lcd.names() and lcd.strings() == ["0:00 / 0:01"])
+check("update other track skip", not r.update(model.make("fake", "playing", track_id="b")))
 r.status("Wi-Fi 연결 중")
 
 # registry: 이름으로 소스 고르기
