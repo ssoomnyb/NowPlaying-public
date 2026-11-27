@@ -237,6 +237,12 @@ check("spotify via requests2", "밤양갱" in lcd10.strings() and len(_fl2.calls
 del sys.modules["requests2"]
 A._reset()
 
+# 기기 메모리의 옛 모듈 지우기 (tools/run_tab5.ps1이 run() 전에 실행하는 코드)
+[sys.modules.pop(k) for k in list(sys.modules) if k.split('.')[0] in ('core', 'targets')]
+check("purge modules", not [k for k in sys.modules if k.split('.')[0] in ('core', 'targets')])
+from targets.tab5 import app as tab5_app
+from targets.tab5 import adapters as A
+from core import engine
 check("form encode", sorted(A.form_encode({"a": "x+y/z=w", "b": "한 글"}).split("&"))
       == ["a=x%2By%2Fz%3Dw", "b=%ED%95%9C+%EA%B8%80"])
 

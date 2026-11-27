@@ -203,3 +203,28 @@ def test_tab5_app_reads_uploaded_config_keys():
     assert saved["refresh_token"] == "RT_NEW"
     assert saved["ssid"] == FAKE_SSID and saved["password"] == FAKE_PW   # 다른 키는 그대로
     assert list(saved.keys()) == CONFIG_KEYS
+
+
+# ---- run_tab5.ps1: 기기 메모리의 옛 모듈을 지우고 run() ----
+
+def test_run_tab5_dry_run_purges_modules_before_run():
+    code, out = _ps("& '%s' -Port COM9 -DryRun; exit $LASTEXITCODE" % (TOOLS / "run_tab5.ps1"))
+    assert code == 0, out
+    line = [l for l in out.splitlines() if l.startswith("CMD ")][0]
+    assert "-m mpremote connect COM9 resume exec " in line
+    py = line.split(' exec "', 1)[1].rsplit('"', 1)[0]
+    assert '"' not in py
+    purge, run_part = py.split("; from ", 1)
+    assert run_part == "targets.tab5.app import run; run()"
+    # 지우는 코드를 실제로 돌려서 core.*, targets.*만 빠지는지 본다
+    import sys
+    import targets.tab5.app   # noqa: F401
+    import core.engine        # noqa: F401
+    saved = dict(sys.modules)
+    try:
+        exec(purge, {})
+        assert not [k for k in sys.modules if k.split(".")[0] in ("core", "targets")]
+        assert "json" in sys.modules and "pytest" in sys.modules
+    finally:
+        sys.modules.clear()
+        sys.modules.update(saved)

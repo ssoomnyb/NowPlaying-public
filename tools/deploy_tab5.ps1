@@ -92,5 +92,6 @@ if ($Reset) {
     $code = Invoke-Mpremote -Python $Python -Arguments $resetCmd -RetryDelaySec $RetryDelaySec
     if ($code -ne 0) { Write-Error "리셋 실패 (mpremote exit $code)"; exit 1 }
 } else {
-    Write-Host "리셋하지 않았습니다. 새 코드로 시작하려면 기기를 직접 다시 켜거나 -Reset을 주세요."
+    Write-Host "리셋하지 않았습니다. 기기 메모리에는 부팅 때 불러온 옛 모듈이 남아 있습니다."
+    Write-Host "새 코드로 실행: .\tools\run_tab5.ps1 -Port $Port  (또는 기기를 다시 켜거나 -Reset)"
 }
