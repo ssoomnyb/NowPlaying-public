@@ -80,3 +80,126 @@ def test_gives_up_after_second_raw_repl_error(tmp_path):
     code, _out = _invoke(fake)
     assert code == 1
     assert len(counter.read_text().split()) == 2
+
+
+# ---- upload_tab5_config.ps1 ----
+
+def _secrets(tmp_path, data=None):
+    p = tmp_path / "spotify.json"
+    p.write_text(json.dumps(data if data is not None else
+                            {"client_id": FAKE_CID, "refresh_token": FAKE_RT, "extra": "x"}, indent=2),
+                 encoding="utf-8")
+    return p
+
+
+def _upload(tmp_path, secrets, extra=""):
+    capture = tmp_path / "captured.json"
+    fake = _write_cmd(tmp_path / "fakepy.cmd",
+                      'copy /y "%~8" "%CAPTURE%" >nul\n'
+                      'echo %~8> "%CAPTURE%.path"\n'
+                      'echo %*> "%CAPTURE%.args"\n'
+                      'echo cp %~8 %~9\n'
+                      'exit /b 0\n')
+    env = dict(os.environ, CAPTURE=str(capture))
+    cmd = ("& '%s' -Port COM9 -SecretsPath '%s' -Python '%s' %s; exit $LASTEXITCODE"
+           % (TOOLS / "upload_tab5_config.ps1", secrets, fake, extra))
+    code, out = _ps(cmd, env=env)
+    return code, out, capture
+
+
+def _assert_no_values(out):
+    for v in (FAKE_CID, FAKE_RT, FAKE_PW, "pw_FAKE"):
+        assert v not in out, v
+
+
+def test_config_dry_run_prints_keys_only(tmp_path):
+    code, out, capture = _upload(tmp_path, _secrets(tmp_path), "-DryRun")
+    assert code == 0, out
+    assert "config.json 키: " + ", ".join(CONFIG_KEYS) in out
+    assert "DryRun" in out
+    assert not capture.exists()   # 업로드(가짜 python 호출) 없음
+    _assert_no_values(out)
+
+
+def test_config_missing_key_names_only(tmp_path):
+    code, out, _ = _upload(tmp_path, _secrets(tmp_path, {"client_id": FAKE_CID}), "-DryRun")
+    assert code != 0
+    assert "refresh_token" in out
+    _assert_no_values(out)
+
+
+def test_config_missing_file(tmp_path):
+    code, out, _ = _upload(tmp_path, tmp_path / "nope.json", "-DryRun")
+    assert code != 0
+    assert "auth_spotify.py" in out
+
+
+def test_config_upload_writes_expected_json(tmp_path):
+    extra = ("-Ssid '%s' -Password (ConvertTo-SecureString '%s' -AsPlainText -Force)" % (FAKE_SSID, FAKE_PW))
+    code, out, capture = _upload(tmp_path, _secrets(tmp_path), extra)
+    assert code == 0, out
+    assert "업로드 완료" in out
+    _assert_no_values(out)
+
+    raw = capture.read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf")   # BOM 없음
+    cfg = json.loads(raw.decode("utf-8"))
+    assert list(cfg.keys()) == CONFIG_KEYS
+    assert cfg == {
+        "source": "spotify", "ssid": FAKE_SSID, "password": FAKE_PW,
+        "client_id": FAKE_CID, "refresh_token": FAKE_RT,
+        "secrets_path": "/flash/config.json", "debug": True,
+    }
+    # 임시 파일은 지워졌다
+    tmp_file = pathlib.Path((tmp_path / "captured.json.path").read_text().strip())
+    assert not tmp_file.exists()
+    # mpremote 인자: resume, fs cp, :/flash/config.json
+    args = (tmp_path / "captured.json.args").read_text()
+    assert "-m mpremote connect COM9 resume fs cp " in args
+    assert args.strip().endswith(":/flash/config.json")
+
+
+def test_config_no_debug_switch(tmp_path):
+    extra = ("-NoDebug -Ssid 'x' -Password (ConvertTo-SecureString '%s' -AsPlainText -Force)" % FAKE_PW)
+    code, out, capture = _upload(tmp_path, _secrets(tmp_path), extra)
+    assert code == 0, out
+    assert json.loads(capture.read_text(encoding="utf-8"))["debug"] is False
+
+
+# ---- 스크립트가 만드는 config.json을 Tab5 앱이 그대로 쓰는지 ----
+
+def test_tab5_app_reads_uploaded_config_keys():
+    """스크립트 출력과 같은 키의 config로 spotify 소스가 토큰을 읽고, 갱신 토큰을 config.json에 다시 쓴다."""
+    from targets.tab5 import app
+    from tests.fake_lcd import FakeLcd
+
+    files = {app.CONFIG_PATH: {
+        "source": "spotify", "ssid": FAKE_SSID, "password": FAKE_PW,
+        "client_id": FAKE_CID, "refresh_token": FAKE_RT,
+        "secrets_path": "/flash/config.json", "debug": True,
+    }}
+    posts, wifi = [], []
+
+    def post(url, data=None, headers=None):
+        posts.append(dict(data))
+        return 200, json.dumps({"access_token": "AT_FAKE", "refresh_token": "RT_NEW"}), {}
+
+    def get(url, headers=None):
+        return 204, "", {}
+
+    env = {
+        "lcd": FakeLcd(),
+        "http": {"get": get, "post": post},
+        "store_read": lambda p: dict(files.get(p, {})),
+        "store_write": lambda p, d: files.__setitem__(p, dict(d)),
+        "clock": lambda: 1000,
+        "connect_wifi": lambda s, p: wifi.append((s, p)) or True,
+        "loop": lambda engine, renderer: engine.tick(),
+    }
+    assert app.run(None, env) is not None
+    assert wifi == [(FAKE_SSID, FAKE_PW)]
+    assert posts[0]["client_id"] == FAKE_CID and posts[0]["refresh_token"] == FAKE_RT
+    saved = files[app.CONFIG_PATH]
+    assert saved["refresh_token"] == "RT_NEW"
+    assert saved["ssid"] == FAKE_SSID and saved["password"] == FAKE_PW   # 다른 키는 그대로
+    assert list(saved.keys()) == CONFIG_KEYS
