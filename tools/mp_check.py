@@ -235,7 +235,7 @@ class _FakeResp:
         pass
 
 
-# 가짜 requests2: 기기에서 확인한 대로 dict 본문은 TypeError, 응답 헤더는 소문자 키
+# 가짜 requests2: 기기에서 확인한 대로 dict 본문은 TypeError, 응답 헤더 키는 받은 그대로(어댑터가 소문자로)
 from tests.fake_requests2 import FakeRequests2
 
 try:
@@ -253,6 +253,18 @@ A.http_post("https://t", data={"refresh_token": "a+b/c="})
 _m, _u, _body, _hdrs = _fl.calls[-1]
 check("requests2 gets encoded str", _body == "refresh_token=a%2Bb%2Fc%3D"
       and _hdrs["Content-Type"] == "application/x-www-form-urlencoded")
+
+# http_get_bytes: 바이너리 본문, 크기 상한, 인증 헤더 없음
+_jpg = bytes([0xFF, 0xD8, 0xFF, 0xE0]) + bytes(range(256))
+_fl.routes[("GET", "https://i/img")] = (200, _jpg, {"Content-Length": str(len(_jpg))})
+_fl.routes[("GET", "https://i/big")] = (200, _jpg, {"Content-Length": "999999"})
+A._reset()
+check("get_bytes ok", A.http_get_bytes("https://i/img")[1] == _jpg and _fl.calls[-1][3] == {})
+try:
+    A.http_get_bytes("https://i/big")
+    check("get_bytes too big raises", False)
+except Exception as ex:
+    check("get_bytes too big", "너무 큼" in str(ex) and not _fl.responses[-1].content_read)
 del sys.modules["requests2"]
 A._reset()
 
