@@ -3,6 +3,14 @@
 #
 # env(dict)로 기기 전용 부분을 바꿔 끼울 수 있다(PC 테스트용):
 #   lcd, http, store_read, store_write, clock, connect_wifi, loop
+#
+# /flash/config.json 키 (tools\upload_tab5_config.ps1이 만든다):
+#   source        "spotify" | "fake"  (없으면 spotify)
+#   ssid, password  Wi-Fi (fake면 쓰지 않음)
+#   secrets_path  Spotify 토큰을 읽고 쓸 파일 (없으면 /flash/secrets/spotify.json).
+#                 "/flash/config.json"이면 아래 두 키를 이 파일에서 읽고, 토큰이 바뀌면 이 파일에 다시 쓴다.
+#   client_id, refresh_token  Spotify (core/sources/spotify.py가 읽는 이름)
+#   debug         true면 Wi-Fi, HTTP, 엔진 로그를 print로 남긴다 (없으면 true)
 import time
 
 CONFIG_PATH = "/flash/config.json"
@@ -11,19 +19,36 @@ DEFAULT_SOURCE = "spotify"
 FRAME_MS = 33   # 제목 스크롤 프레임 간격(약 30fps)
 
 
-def _connect_wifi(ssid, password, timeout=10):
+def _connect_wifi(ssid, password, timeout=10, log=None):
+    # SSID와 비밀번호는 로그에 찍지 않는다
     try:
         import network
     except ImportError:
+        if log:
+            log("[wifi] network 모듈 없음")
         return False
     sta = network.WLAN(network.STA_IF)
     sta.active(True)
+    if log:
+        log("[wifi] 연결 중 (최대 %d초)" % timeout)
     sta.connect(ssid, password)
     for _ in range(timeout * 2):
         if sta.isconnected():
+            if log:
+                log("[wifi] 연결됨 ip=%s" % sta.ifconfig()[0])
             return True
         time.sleep(0.5)
+    if log:
+        log("[wifi] 실패 status=%s" % sta.status())
     return False
+
+
+def _log_start(log, name):
+    if not log:
+        return
+    t = time.localtime()
+    # NTP 동기화 전이면 1970년으로 나온다(HTTPS 인증서 검증 실패를 의심할 단서)
+    log("[app] 시각 %04d-%02d-%02d %02d:%02d:%02d, source=%s" % (t[0], t[1], t[2], t[3], t[4], t[5], name))
 
 
 def _default_lcd():
@@ -97,7 +122,14 @@ def _run(config, env, box):
             renderer.status("설정 파일 없음: " + CONFIG_PATH)
             return None
 
+    # 기기 확인 기간에는 기본으로 로그를 켠다. config.json에 "debug": false면 끈다.
+    log = print if config.get("debug", True) else None
+    if "http" not in env:
+        from targets.tab5 import adapters
+        adapters.set_log(log)
+
     name = config.get("source") or DEFAULT_SOURCE
+    _log_start(log, name)
     clock = env.get("clock", time.time)
     try:
         source = load_source(name, {
@@ -114,7 +146,7 @@ def _run(config, env, box):
     # fake는 네트워크가 필요 없어서 Wi-Fi 없이 화면만 확인할 수 있다
     if name != "fake":
         renderer.status("Wi-Fi 연결 중")
-        connect = env.get("connect_wifi", _connect_wifi)
+        connect = env.get("connect_wifi") or (lambda s, p: _connect_wifi(s, p, log=log))
         if not connect(config.get("ssid", ""), config.get("password", "")):
             renderer.status("Wi-Fi 연결 실패")
             return None
@@ -123,6 +155,6 @@ def _run(config, env, box):
         renderer.status("인증 필요: PC에서 auth_spotify.py 실행")
         return None
 
-    engine = Engine(source, clock, renderer.render)
+    engine = Engine(source, clock, renderer.render, log=log)
     env.get("loop", _loop)(engine, renderer)
     return engine

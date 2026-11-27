@@ -234,3 +234,10 @@ def test_429_next_wait_uses_retry_after():
     engine = Engine(_RateLimitedSource(), _clock_seq(1), lambda np: None)
     engine.tick()
     assert engine.next_wait() == 60
+
+
+def test_log_line_includes_error_message():
+    logs = []
+    engine = Engine(_ErrorSource(), _clock_seq(1), lambda np: None, log=logs.append)
+    engine.tick()
+    assert logs[0].endswith("error=boom")

@@ -126,3 +126,42 @@ def test_post_urequests_encodes_body(monkeypatch):
     _, _, body, headers = u.calls[0]
     assert body == b"grant_type=refresh_token&refresh_token=a%2Bb%2Fc%3D"
     assert headers["Content-Type"] == "application/x-www-form-urlencoded"
+
+
+# ---- 디버그 로그: 토큰·본문·쿼리는 찍지 않는다 ----
+
+def test_log_get_and_post_without_secrets(monkeypatch):
+    u = _fake_lib("urequests", _Resp(200, "{}"))
+    monkeypatch.setitem(sys.modules, "urequests", u)
+    logs = []
+    A.set_log(logs.append)
+    A.http_get("https://api.spotify.com/v1/me/player/currently-playing?locale=ko-KR",
+               headers={"Authorization": "Bearer TOKEN_FAKE"})
+    A.http_post("https://accounts.spotify.com/api/token",
+                data={"refresh_token": "RT_FAKE", "client_id": "CID_FAKE"})
+    assert logs == [
+        "[http] GET https://api.spotify.com/v1/me/player/currently-playing -> 200",
+        "[http] POST https://accounts.spotify.com/api/token -> 200",
+    ]
+
+
+def test_log_exception_type(monkeypatch):
+    m = _fake_lib("urequests")
+
+    def boom(url, headers=None):
+        raise OSError(-9984, "MBEDTLS_ERR_X509_CERT_VERIFY_FAILED")
+
+    m.get = boom
+    monkeypatch.setitem(sys.modules, "urequests", m)
+    logs = []
+    A.set_log(logs.append)
+    with pytest.raises(OSError):
+        A.http_get("https://api.spotify.com/x?a=1")
+    assert logs[0].startswith("[http] GET https://api.spotify.com/x 실패: OSError")
+    assert "CERT_VERIFY_FAILED" in logs[0]
+
+
+def test_no_log_by_default(monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "urequests", _fake_lib("urequests"))
+    A.http_get("https://x")
+    assert "[http] GET" not in capsys.readouterr().out

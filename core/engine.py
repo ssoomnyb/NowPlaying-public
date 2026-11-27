@@ -65,6 +65,9 @@ class Engine:
                 parts.append(f"Retry-After={retry_after}")
             parts.append(f"track_id={np.get('track_id', '')} progress={np.get('progress_ms', 0)}ms")
             parts.append(f"next={wait:.0f}s")
+            if np.get("state") == "error":
+                # 화면에 보이는 짧은 문구와 같다(토큰은 들어가지 않는다)
+                parts.append("error=" + str(np.get("error")))
             self._log(" ".join(parts))
 
         changed = self._last is None or is_changed(self._last, np)

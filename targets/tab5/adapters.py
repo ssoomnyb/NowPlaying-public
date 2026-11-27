@@ -9,13 +9,28 @@ MSG_NO_HTTP = "HTTP 모듈 없음"
 
 _SAFE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~"
 
-_http = {"lib": None, "name": None}
+_http = {"lib": None, "name": None, "log": None}
 
 
 def _reset():
-    # 테스트용: 고른 모듈을 잊는다
+    # 테스트용: 고른 모듈과 로그 함수를 잊는다
     _http["lib"] = None
     _http["name"] = None
+    _http["log"] = None
+
+
+def set_log(fn):
+    # 요청마다 "[http] GET host/path -> 200" 한 줄. 헤더, 본문, 쿼리는 찍지 않는다(토큰 보호).
+    _http["log"] = fn
+
+
+def _log(msg):
+    fn = _http["log"]
+    if fn:
+        try:
+            fn(msg)
+        except Exception:
+            pass
 
 
 def http_lib():
@@ -63,9 +78,25 @@ def _finish(r):
         r.close()
 
 
+def _call(method, fn, url, data=None, headers=None):
+    short = url.split("?")[0]
+    try:
+        if data is None:
+            r = fn(url, headers=headers)
+        else:
+            r = fn(url, data=data, headers=headers)
+    except Exception as e:
+        # 인증서 문제, DNS, 연결 끊김 등은 여기서 예외 이름으로 보인다
+        _log("[http] %s %s 실패: %s %s" % (method, short, type(e).__name__, str(e)[:80]))
+        raise
+    res = _finish(r)
+    _log("[http] %s %s -> %s" % (method, short, res[0]))
+    return res
+
+
 def http_get(url, headers=None):
     lib, _name = http_lib()
-    return _finish(lib.get(url, headers=headers or {}))
+    return _call("GET", lib.get, url, headers=headers or {})
 
 
 def http_post(url, data=None, headers=None):
@@ -78,7 +109,7 @@ def http_post(url, data=None, headers=None):
         body = data if name == "requests2" else form_encode(data).encode()
     else:
         body = data or b""
-    return _finish(lib.post(url, data=body, headers=hdrs))
+    return _call("POST", lib.post, url, data=body, headers=hdrs)
 
 
 def store_read(path):

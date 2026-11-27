@@ -235,5 +235,39 @@ tab5_app.run({"source": "fake"}, {"lcd": lcd6, "http": {}, "store_read": lambda 
                                   "store_write": lambda p, d: None, "clock": lambda: 1, "loop": _boom})
 check("run catches", lcd6.strings()[-1] == "RuntimeError: boom")
 
+# 디버그 로그: 엔진 error=, HTTP 로그(쿼리·본문 없음), 예외 이름, 시작 로그
+logs7 = []
+e7 = engine.Engine(_RL(), lambda: 1700000000, lambda np_: None, log=logs7.append)
+e7.tick()
+check("engine log error", logs7[0].endswith("error=호출 제한, 60초 후 재시도"))
+
+
+class _ErrLib:
+    def get(self, url, headers=None):
+        raise OSError(-9984)
+
+    def post(self, url, data=None, headers=None):
+        return _FakeResp()
+
+
+sys.modules["requests2"] = _ErrLib()
+A._reset()
+logs8 = []
+A.set_log(logs8.append)
+try:
+    A.http_get("https://api.spotify.com/v1/x?locale=ko-KR", headers={"Authorization": "Bearer T"})
+except OSError:
+    pass
+A.http_post("https://accounts.spotify.com/api/token", data={"refresh_token": "RTX"})
+check("http log fail", logs8[0].startswith("[http] GET https://api.spotify.com/v1/x 실패: OSError"))
+check("http log post", logs8[1] == "[http] POST https://accounts.spotify.com/api/token -> 429")
+check("http log no secrets", all("RTX" not in l and "Bearer" not in l and "locale" not in l for l in logs8))
+del sys.modules["requests2"]
+A._reset()
+
+logs9 = []
+tab5_app._log_start(logs9.append, "spotify")
+check("start log", logs9[0].startswith("[app] 시각 ") and logs9[0].endswith("source=spotify"))
+
 print("impl:", sys.implementation.name, sys.implementation.version)
 print("OK", len(ok), "checks")

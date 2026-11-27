@@ -164,3 +164,71 @@ def test_pc_run_unknown_source(capsys):
     assert app.run({"source": "tidal"}, {"http": {}, "store_read": None, "store_write": None,
                                          "serve": lambda p: None}) is None
     assert "알 수 없는 소스: tidal" in capsys.readouterr().out
+
+
+# ---- 기기 디버그 로그 ----
+
+class _FakeWlan:
+    def __init__(self, ok):
+        self._ok = ok
+
+    def active(self, v=None):
+        return True
+
+    def connect(self, ssid, pw):
+        pass
+
+    def isconnected(self):
+        return self._ok
+
+    def ifconfig(self):
+        return ("172.20.10.2", "255.255.255.240", "172.20.10.1", "172.20.10.1")
+
+    def status(self):
+        return 201
+
+
+def _fake_network(monkeypatch, ok):
+    import types
+    net = types.ModuleType("network")
+    net.STA_IF = 0
+    net.WLAN = lambda i: _FakeWlan(ok)
+    monkeypatch.setitem(sys.modules, "network", net)
+    from targets.tab5 import app
+    monkeypatch.setattr(app.time, "sleep", lambda s: None, raising=False)
+
+
+def test_tab5_debug_log_wifi_and_engine_without_secrets(monkeypatch, capsys):
+    from targets.tab5 import app
+    _fake_network(monkeypatch, ok=True)
+    env = _tab5_env()
+    del env["connect_wifi"]   # 실제 _connect_wifi + 가짜 network
+    env["store_read"] = lambda p: {}
+    app.run({"source": "spotify", "ssid": "SSID_FAKE", "password": "PW_FAKE"}, env)
+    out = capsys.readouterr().out
+    assert "[app] 시각 " in out and "source=spotify" in out
+    assert "[wifi] 연결됨 ip=172.20.10.2" in out
+    assert "SSID_FAKE" not in out and "PW_FAKE" not in out
+
+
+def test_tab5_debug_log_wifi_failure_status(monkeypatch, capsys):
+    from targets.tab5 import app
+    _fake_network(monkeypatch, ok=False)
+    env = _tab5_env()
+    del env["connect_wifi"]
+    assert app.run({"source": "spotify", "ssid": "S", "password": "P"}, env) is None
+    assert "[wifi] 실패 status=201" in capsys.readouterr().out
+
+
+def test_tab5_debug_false_prints_nothing(monkeypatch, capsys):
+    from targets.tab5 import app
+    env = _tab5_env()
+    app.run({"source": "fake", "debug": False}, env)
+    out = capsys.readouterr().out
+    assert "[app]" not in out and "next=" not in out
+
+
+def test_tab5_engine_log_on_by_default(capsys):
+    from targets.tab5 import app
+    app.run({"source": "fake"}, _tab5_env())
+    assert "track_id=fake-1" in capsys.readouterr().out
