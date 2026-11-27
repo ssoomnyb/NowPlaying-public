@@ -194,7 +194,7 @@ def test_tab5_app_reads_uploaded_config_keys():
         "store_write": lambda p, d: files.__setitem__(p, dict(d)),
         "clock": lambda: 1000,
         "connect_wifi": lambda s, p: wifi.append((s, p)) or True,
-        "loop": lambda engine, renderer: engine.tick(),
+        "loop": lambda engine, renderer, art=None: engine.tick(),
     }
     assert app.run(None, env) is not None
     assert wifi == [(FAKE_SSID, FAKE_PW)]

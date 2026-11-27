@@ -188,7 +188,7 @@ from targets.tab5 import app as tab5_app
 lcd2 = FakeLcd()
 
 
-def _one(engine_, renderer_):
+def _one(engine_, renderer_, art_=None):
     engine_.tick()
     renderer_.tick(33)
 
@@ -198,6 +198,59 @@ eng = tab5_app.run({"source": "fake"}, {
     "clock": lambda: 1000, "loop": _one,
 })
 check("tab5 app run fake", eng is not None and "Blinding Lights" in lcd2.strings())
+
+# tab5 app: 앨범 이미지 받기 로그, 실패 원인, 루프 한 번(_frame) — 기기와 같은 ticks 함수
+_tm, _td, _ta = tab5_app._ticks()
+_logs = []
+lcd5 = FakeLcd()
+r5 = R.Renderer(lcd=lcd5)
+r5.begin(layout.LAYOUT)
+r5.render(model.make("spotify", "playing", track_id="a", title="밤양갱", art_url="https://i/a",
+                     duration_ms=200000))
+check("load_art ok", tab5_app._load_art(r5, lambda u: (200, make_jpeg(300, 300, size=4000), {}),
+                                        _logs.append, _tm, _td)
+      and _logs[-1].startswith("[art] 300x300 4000B get=") and "draw=" in _logs[-1])
+r5.render(model.make("spotify", "playing", track_id="b", art_url="https://i/b"))
+tab5_app._load_art(r5, lambda u: (404, None, {}), _logs.append, _tm, _td)
+check("load_art http fail", _logs[-1].startswith("[art] 받기 실패: HTTP 404 get="))
+r5.render(model.make("spotify", "playing", track_id="c", art_url="https://i/c"))
+tab5_app._load_art(r5, lambda u: (200, make_jpeg(300, 300, 0xC2, size=900), {}), _logs.append, _tm, _td)
+check("load_art progressive", _logs[-1].startswith("[art] 그리기 실패: progressive JPEG 900B get="))
+
+
+def _raise_os(u):
+    raise OSError(-202)
+
+
+r5.render(model.make("spotify", "playing", track_id="d", art_url="https://i/d"))
+tab5_app._load_art(r5, _raise_os, _logs.append, _tm, _td)
+check("load_art oserror", _logs[-1].startswith("[art] 받기 실패: OSError"))
+
+
+class _ME:
+    n = 0
+
+    def tick(self):
+        self.n += 1
+
+    def next_wait(self):
+        return 10
+
+
+_seen = []
+
+
+class _MR:
+    def tick(self, ms):
+        _seen.append(ms)
+
+
+_st = {"last": _tm(), "next_poll": _tm()}
+_me = _ME()
+tab5_app._frame(_me, _MR(), lambda: True, _st, _tm, _td, _ta)
+check("frame skips poll on art", _me.n == 0 and len(_seen) == 1)
+tab5_app._frame(_me, _MR(), lambda: False, _st, _tm, _td, _ta)
+check("frame polls", _me.n == 1 and 0 <= _seen[-1] <= tab5_app.MAX_FRAME_MS)
 
 # engine: 콜백 예외가 나도 다음 tick이 돈다
 _clk3 = [100]
@@ -327,7 +380,7 @@ check("config missing", tab5_app.run(None, {"lcd": lcd5, "http": {}, "store_read
       and lcd5.strings()[-1] == "설정 파일 없음: /flash/config.json")
 
 
-def _boom(engine_, renderer_):
+def _boom(engine_, renderer_, art_=None):
     raise RuntimeError("boom")
 
 

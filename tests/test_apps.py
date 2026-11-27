@@ -7,7 +7,7 @@ from tests.fake_lcd import FakeLcd
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
-def _one_tick(engine, renderer):
+def _one_tick(engine, renderer, art=None):
     engine.tick()
     renderer.tick(33)
 
@@ -62,7 +62,7 @@ def test_tab5_progress_updates_on_each_fetch_same_track():
     from targets.tab5 import app
     t = [1000]
 
-    def two_ticks(engine, renderer):
+    def two_ticks(engine, renderer, art=None):
         engine.tick()
         t[0] += 10
         engine.tick()
@@ -147,7 +147,7 @@ def test_tab5_run_config_missing():
 def test_tab5_run_catches_exception_and_shows_status(capsys):
     from targets.tab5 import app
 
-    def boom(engine, renderer):
+    def boom(engine, renderer, art=None):
         raise RuntimeError("boom")
 
     env = _tab5_env(loop=boom)

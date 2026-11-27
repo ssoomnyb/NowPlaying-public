@@ -2,7 +2,9 @@
 # import 시점에는 아무것도 실행하지 않는다.
 #
 # env(dict)로 기기 전용 부분을 바꿔 끼울 수 있다(PC 테스트용):
-#   lcd, http, store_read, store_write, clock, connect_wifi, loop
+#   lcd, http, store_read, store_write, clock, connect_wifi, loop, get_bytes
+#   get_bytes(url) -> (status, bytes 또는 None, headers). env에 http를 넣고 get_bytes를 안 넣으면
+#   앨범 이미지를 받지 않는다(테스트가 실제 네트워크를 쓰지 않게).
 #
 # /flash/config.json 키 (tools\upload_tab5_config.ps1이 만든다):
 #   source        "spotify" | "fake"  (없으면 spotify)
@@ -20,6 +22,7 @@ SECRETS_PATH = "/flash/secrets/spotify.json"
 DEFAULT_SOURCE = "spotify"
 ART_PX = 300
 FRAME_MS = 33   # 제목 스크롤 프레임 간격(약 30fps)
+MAX_FRAME_MS = 100   # 조회·이미지 받기로 루프가 막혀도 스크롤이 한 번에 건너뛰지 않게
 
 
 def _connect_wifi(ssid, password, timeout=10, log=None):
@@ -60,16 +63,87 @@ def _default_lcd():
     return M5.Lcd
 
 
-def _loop(engine, renderer):
-    last = time.ticks_ms()
-    next_poll = last
-    while True:
-        now = time.ticks_ms()
-        if time.ticks_diff(now, next_poll) >= 0:
+def _ticks():
+    # (ticks_ms, ticks_diff, ticks_add). MicroPython 함수, 없으면(CPython 테스트) 대신할 것.
+    from targets.tab5.renderer import _default_ticks_ms, _default_ticks_diff
+    add = getattr(time, "ticks_add", None) or (lambda a, b: a + b)
+    return _default_ticks_ms(), _default_ticks_diff(), add
+
+
+def _reason(e):
+    # 로그용 짧은 원인. 우리가 낸 Exception은 문구만, 나머지는 예외 이름을 붙인다.
+    if type(e) is Exception and str(e):
+        return str(e)[:64]
+    return _short(e)
+
+
+def _load_art(renderer, get_bytes, log, tm, td):
+    # 렌더러가 남긴 앨범 이미지 URL이 있으면 받아서 그린다. 한 일이 있으면 True.
+    # 로그 한 줄: 성공 "[art] 300x300 47822B get=862ms draw=120ms"
+    #            실패 "[art] 받기 실패: HTTP 404 get=812ms" / "[art] 그리기 실패: progressive JPEG 47822B get=..ms draw=..ms"
+    # URL은 찍지 않는다.
+    url = renderer.take_art_request()
+    if not url:
+        return False
+    t0 = tm()
+    t1 = t0
+    n = 0
+    drawing = False
+    try:
+        status, data, _h = get_bytes(url)
+        t1 = tm()
+        if status != 200 or data is None:
+            raise Exception("HTTP %s" % status)
+        n = len(data)
+        drawing = True
+        size = renderer.show_art(url, data)
+        draw_ms = td(tm(), t1)
+        if not log:
+            return True
+        get_ms = td(t1, t0)
+        if size is None:
+            log("[art] 건너뜀: 받는 사이 화면이 바뀜 %dB get=%dms" % (n, get_ms))
+        else:
+            log("[art] %dx%d %dB get=%dms draw=%dms" % (size[0], size[1], n, get_ms, draw_ms))
+    except Exception as e:
+        if log:
+            t2 = tm()
+            if not drawing:
+                log("[art] 받기 실패: %s get=%dms" % (_reason(e), td(t2, t0)))
+            else:
+                log("[art] 그리기 실패: %s %dB get=%dms draw=%dms"
+                    % (_reason(e), n, td(t1, t0), td(t2, t1)))
+    finally:
+        data = None
+        try:
+            import gc
+            gc.collect()
+        except Exception:
+            pass
+    return True
+
+
+def _frame(engine, renderer, art, st, tm, td, ta):
+    # 루프 한 번. st = {"last": ticks, "next_poll": ticks}
+    # 앨범 이미지는 곡을 그린 다음 프레임에 받는다(글자와 진행 표시가 먼저 보이게).
+    # 이미지를 받은 프레임에는 조회하지 않는다(두 번 막히는 시간이 겹치지 않게, 다음 프레임에 한다).
+    did_art = art() if art is not None else False
+    if not did_art:
+        now = tm()
+        if td(now, st["next_poll"]) >= 0:
             engine.tick()
-            next_poll = time.ticks_add(now, int(engine.next_wait() * 1000))
-        renderer.tick(time.ticks_diff(now, last))
-        last = now
+            st["next_poll"] = ta(now, int(engine.next_wait() * 1000))
+    now = tm()
+    renderer.tick(min(max(0, td(now, st["last"])), MAX_FRAME_MS))
+    st["last"] = now
+
+
+def _loop(engine, renderer, art=None):
+    tm, td, ta = _ticks()
+    now = tm()
+    st = {"last": now, "next_poll": now}
+    while True:
+        _frame(engine, renderer, art, st, tm, td, ta)
         time.sleep_ms(FRAME_MS)
 
 
@@ -160,5 +234,13 @@ def _run(config, env, box):
         return None
 
     engine = Engine(source, clock, renderer.render, log=log, on_fetch=renderer.update)
-    env.get("loop", _loop)(engine, renderer)
+    get_bytes = env.get("get_bytes")
+    if get_bytes is None and "http" not in env:
+        from targets.tab5 import adapters
+        get_bytes = adapters.http_get_bytes
+    art = None
+    if get_bytes is not None:
+        tm, td, _ta = _ticks()
+        art = lambda: _load_art(renderer, get_bytes, log, tm, td)
+    env.get("loop", _loop)(engine, renderer, art)
     return engine
