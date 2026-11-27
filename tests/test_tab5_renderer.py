@@ -18,9 +18,19 @@ def _np(state="playing", track_id="t1", title="Song", **kw):
                 error=kw.get("error"))
 
 
-def _renderer(**kw):
+class _Ticks:
+    """가짜 ticks_ms. 테스트가 .t를 직접 옮긴다(실제 시계를 쓰지 않는다)."""
+
+    def __init__(self, t=0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def _renderer(ticks=None, **kw):
     lcd = FakeLcd(**kw)
-    r = R.Renderer(lcd=lcd)
+    r = R.Renderer(lcd=lcd, ticks_ms=ticks or _Ticks())
     r.begin(LAYOUT)
     lcd.reset()
     return r, lcd
@@ -267,3 +277,160 @@ def test_update_after_status_does_nothing():
     lcd.reset()
     assert r.update(_np(progress_ms=80000)) is False
     assert lcd.calls == []
+
+
+# ---- tick: 받은 시점 기준으로 진행을 보간한다 ----
+
+def test_tick_interpolates_and_draws_only_when_second_changes():
+    tk = _Ticks(0)
+    r, lcd = _renderer(ticks=tk)
+    r.render(_np(progress_ms=65000))
+    lcd.reset()
+    tk.t = 999
+    assert r.tick(33) is False                 # 아직 1:05
+    assert lcd.calls == []
+    tk.t = 1000
+    assert r.tick(33) is True
+    assert "clear" not in lcd.names()
+    assert lcd.strings() == ["1:06 / 3:20"]
+    pb = LAYOUT["progress_bar"]
+    assert ("fillRect", pb["x"], pb["y"], int(pb["w"] * 66000 / 200000), pb["h"], R.ACCENT) in lcd.calls
+    lcd.reset()
+    for t in (1033, 1500, 1999):               # 같은 초 안에서는 다시 그리지 않는다
+        tk.t = t
+        assert r.tick(33) is False
+    assert lcd.calls == []
+    assert r.progress_draws == 1
+
+
+def test_tick_skips_seconds_after_long_block():
+    # 조회가 루프를 오래 막아도 경과 시간은 ticks 기준이라 바로 맞는 초로 간다
+    tk = _Ticks(0)
+    r, lcd = _renderer(ticks=tk)
+    r.render(_np(progress_ms=65000))
+    lcd.reset()
+    tk.t = 3500
+    r.tick(33)
+    assert lcd.strings() == ["1:08 / 3:20"]
+
+
+def test_paused_does_not_interpolate():
+    tk = _Ticks(0)
+    r, lcd = _renderer(ticks=tk)
+    r.render(_np(state="paused", progress_ms=65000))
+    lcd.reset()
+    tk.t = 5000
+    assert r.tick(33) is False
+    assert lcd.calls == []
+
+
+def test_interpolation_stops_at_duration():
+    tk = _Ticks(0)
+    r, lcd = _renderer(ticks=tk)
+    r.render(_np(progress_ms=198500, duration_ms=200000))
+    lcd.reset()
+    tk.t = 60000                               # 끝을 한참 넘음
+    assert r.tick(33) is True
+    assert lcd.strings() == ["3:20 / 3:20"]
+    pb = LAYOUT["progress_bar"]
+    assert ("fillRect", pb["x"], pb["y"], pb["w"], pb["h"], R.ACCENT) in lcd.calls
+    lcd.reset()
+    tk.t = 70000
+    assert r.tick(33) is False                 # 더 늘어나지 않는다
+    assert lcd.calls == []
+
+
+def test_update_resyncs_base_to_fetch_value_and_receipt_time():
+    tk = _Ticks(0)
+    r, lcd = _renderer(ticks=tk)
+    r.render(_np(progress_ms=65000))
+    tk.t = 5000
+    r.tick(33)                                 # 보간 1:10
+    lcd.reset()
+    # 조회 결과는 1:08.4 (재생이 늦었다). 받은 순간(t=5000)이 새 기준이다
+    assert r.update(_np(progress_ms=68400)) is True
+    assert lcd.strings() == ["1:08 / 3:20"]
+    lcd.reset()
+    tk.t = 5599
+    assert r.tick(33) is False                 # 68400 + 599 = 68999
+    tk.t = 5600
+    assert r.tick(33) is True
+    assert lcd.strings() == ["1:09 / 3:20"]
+
+
+def test_update_same_second_as_interpolated_does_not_redraw():
+    tk = _Ticks(0)
+    r, lcd = _renderer(ticks=tk)
+    r.render(_np(progress_ms=65000))
+    tk.t = 2000
+    r.tick(33)                                 # 1:07
+    lcd.reset()
+    assert r.update(_np(progress_ms=67900)) is False
+    assert lcd.calls == []
+
+
+def test_update_to_paused_state_goes_through_render_and_stops_interp():
+    tk = _Ticks(0)
+    r, lcd = _renderer(ticks=tk)
+    r.render(_np(progress_ms=65000))
+    p = _np(state="paused", progress_ms=66000)
+    assert r.update(p) is False                # 상태가 바뀌면 render가 그린다
+    assert r.render(p) is True
+    assert "일시정지  1:06 / 3:20" in lcd.strings()
+    lcd.reset()
+    tk.t = 9000
+    assert r.tick(33) is False
+
+
+def test_status_and_error_stop_interpolation():
+    tk = _Ticks(0)
+    r, lcd = _renderer(ticks=tk)
+    r.render(_np())
+    r.status("Wi-Fi 연결 중")
+    lcd.reset()
+    tk.t = 5000
+    assert r.tick(33) is False
+    r.render(_np())
+    r.render(_np(state="error", track_id=None, error="x"))
+    lcd.reset()
+    tk.t = 9000
+    assert r.tick(33) is False
+
+
+def test_no_duration_does_not_interpolate():
+    tk = _Ticks(0)
+    r, lcd = _renderer(ticks=tk)
+    r.render(_np(duration_ms=0))
+    lcd.reset()
+    tk.t = 5000
+    assert r.tick(33) is False
+
+
+def test_uses_ticks_diff_across_wraparound():
+    # MicroPython ticks_ms는 한 바퀴 돌아 0으로 돌아간다. 뺄셈이 아니라 ticks_diff를 쓴다.
+    period = 1 << 30
+    half = period >> 1
+
+    def diff(a, b):
+        return ((a - b + half) & (period - 1)) - half
+
+    tk = _Ticks(period - 500)
+    lcd = FakeLcd()
+    r = R.Renderer(lcd=lcd, ticks_ms=tk, ticks_diff=diff)
+    r.begin(LAYOUT)
+    r.render(_np(progress_ms=65000))
+    lcd.reset()
+    tk.t = 1500                                # 한 바퀴 돌고 2000ms 지남
+    assert r.tick(33) is True
+    assert lcd.strings() == ["1:07 / 3:20"]
+
+
+def test_scroll_and_interpolation_in_same_tick():
+    tk = _Ticks(0)
+    r, lcd = _renderer(ticks=tk)
+    r.render(_np(title="아주 긴 제목 " * 20, progress_ms=65000))
+    lcd.reset()
+    tk.t = 1000
+    assert r.tick(500) is True
+    assert r.offset() > 0
+    assert "1:06 / 3:20" in lcd.strings()

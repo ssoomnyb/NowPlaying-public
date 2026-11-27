@@ -102,3 +102,37 @@ def test_header_lookup_is_case_insensitive():
     assert _header({"RETRY-AFTER": "7"}, "Retry-After") == "7"
     assert _header({}, "retry-after") is None
     assert _header(None, "retry-after") is None
+
+
+def test_fetched_at_is_response_time_when_clock_given():
+    # 엔진의 now는 요청 전 시각이다. clock이 있으면 응답을 받은 뒤 시각으로 찍는다.
+    t = [100.0]
+
+    def slow_get(url, headers=None):
+        t[0] += 1.7                     # 기기에서 TLS + 요청에 걸리는 시간
+        return 200, _body(progress_ms=5000), {}
+
+    src = SpotifySource(
+        http={"get": slow_get, "post": None},
+        store_read=lambda p: {"refresh_token": "tok"},
+        store_write=lambda p, d: None,
+        clock=lambda: t[0],
+    )
+    src._token = "fake"
+    np = src.fetch(100.0)
+    assert np["fetched_at"] == 101.7
+    assert np["progress_ms"] == 5000
+
+
+def test_fetched_at_falls_back_to_now_without_clock():
+    src = _source([(200, _body(), {})])
+    assert src.fetch(1.0)["fetched_at"] == 1.0
+
+
+def test_registry_passes_clock_to_spotify():
+    from core.sources.registry import load_source
+    clock = lambda: 7
+    src = load_source("spotify", {"http": {}, "store_read": lambda p: {},
+                                  "store_write": lambda p, d: None, "clock": clock})
+    assert src._clock is clock
+    assert src._secrets_path == "secrets/spotify.json"

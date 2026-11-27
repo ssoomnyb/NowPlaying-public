@@ -83,6 +83,18 @@ np = s.fetch(5)
 check("spotify bearer", calls[0] == "Bearer tok")
 check("spotify parse", np["title"] == "밤양갱" and np["state"] == "playing")
 
+_t = [100]
+
+
+def _slow_get(url, headers=None):
+    _t[0] = 102   # 요청에 2초 걸림
+    return _get(url, headers)
+
+
+s3 = spotify.SpotifySource({"get": _slow_get, "post": _post},
+                           lambda p: {"refresh_token": "r"}, lambda p, d: None, clock=lambda: _t[0])
+check("spotify fetched_at response time", s3.fetch(100)["fetched_at"] == 102)
+
 
 def _get500(url, headers=None):
     return 500, "", {}
@@ -110,9 +122,27 @@ check("render skip", not r.render(model.make("fake", "playing", track_id="a", ti
 check("tick scroll", r.tick(500) and r.offset() > 0)
 lcd.reset()
 check("update progress", r.update(model.make("fake", "playing", track_id="a", title="밤양갱 " * 10,
-                                            progress_ms=500, duration_ms=1000)))
-check("update no clear", "clear" not in lcd.names() and lcd.strings() == ["0:00 / 0:01"])
+                                            progress_ms=1000, duration_ms=1000)))
+check("update no clear", "clear" not in lcd.names() and lcd.strings() == ["0:01 / 0:01"])
 check("update other track skip", not r.update(model.make("fake", "playing", track_id="b")))
+
+# 진행 보간: 가짜 ticks_ms + 기기와 같은 time.ticks_diff(MicroPython이면 진짜)
+_tk = [0]
+lcd3 = FakeLcd()
+r3 = R.Renderer(lcd=lcd3, ticks_ms=lambda: _tk[0])
+r3.begin(layout.LAYOUT)
+r3.render(model.make("fake", "playing", track_id="a", title="밤양갱",
+                     progress_ms=65000, duration_ms=200000))
+lcd3.reset()
+_tk[0] = 999
+check("interp same second", not r3.tick(33) and lcd3.calls == [])
+_tk[0] = 1000
+check("interp next second", r3.tick(33) and lcd3.strings() == ["1:06 / 3:20"])
+lcd3.reset()
+_tk[0] = 500000
+r3.tick(33)
+check("interp clamp", lcd3.strings() == ["3:20 / 3:20"] and not r3.tick(33))
+check("default ticks", R._default_ticks_ms()() >= 0 and R._default_ticks_diff()(5, 2) == 3)
 r.status("Wi-Fi 연결 중")
 
 # registry: 이름으로 소스 고르기

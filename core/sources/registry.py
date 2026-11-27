@@ -25,8 +25,6 @@ def load_source(name, deps):
         http = _need(deps, "http", name)
         sr = _need(deps, "store_read", name)
         sw = _need(deps, "store_write", name)
-        path = deps.get("secrets_path")
-        if path:
-            return SpotifySource(http, sr, sw, secrets_path=path)
-        return SpotifySource(http, sr, sw)
+        path = deps.get("secrets_path") or "secrets/spotify.json"
+        return SpotifySource(http, sr, sw, secrets_path=path, clock=deps.get("clock"))
     raise Exception("알 수 없는 소스: " + str(name))

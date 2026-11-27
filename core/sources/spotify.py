@@ -11,8 +11,10 @@ class SpotifySource(Source):
     id = "spotify"
     auth_kind = "oauth"
 
-    def __init__(self, http, store_read, store_write, secrets_path="secrets/spotify.json"):
+    def __init__(self, http, store_read, store_write, secrets_path="secrets/spotify.json",
+                 clock=None):
         self._http = http
+        self._clock = clock   # 있으면 fetched_at을 응답을 받은 시각으로 찍는다
         self._store_read = store_read
         self._store_write = store_write
         self._secrets_path = secrets_path
@@ -42,6 +44,11 @@ class SpotifySource(Source):
                 headers={"Authorization": f"Bearer {self._token}"},
             )
             self._last_http_status = status
+
+        # progress_ms는 응답 시점의 값이다. 엔진의 now는 요청(토큰 갱신 포함) 전이라
+        # 기기에서는 1~2초 이르다.
+        if self._clock:
+            now = self._clock()
 
         if status == 204:
             return make(self.id, "idle", fetched_at=now)

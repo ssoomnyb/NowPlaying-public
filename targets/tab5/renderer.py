@@ -10,6 +10,11 @@
 #
 # PC 테스트에서는 가짜 LCD를 Renderer(lcd=...)로 넣는다.
 # f-string은 쓰지 않는다(기기 MicroPython 빌드 차이를 피하려고).
+#
+# 진행 보간: 조회 결과를 받은 순간의 ticks_ms를 기준으로, tick()마다 흐른 시간을
+# progress_ms에 더한다. fetched_at은 쓰지 않는다(기기에서는 time.time()이 정수 초라
+# 1초 단위로 잘리고, 단정밀도 float라 초 단위 epoch에 소수점을 붙일 수도 없다).
+import time
 
 try:
     import M5
@@ -21,6 +26,20 @@ try:
     from core.layout import LAYOUT
 except ImportError:
     LAYOUT = None
+
+def _default_ticks_ms():
+    f = getattr(time, "ticks_ms", None)
+    if f is not None:
+        return f
+    return lambda: int(time.monotonic() * 1000)   # CPython 테스트용
+
+
+def _default_ticks_diff():
+    f = getattr(time, "ticks_diff", None)
+    if f is not None:
+        return f   # ticks_ms가 한 바퀴 돌아도 맞는 차이
+    return lambda a, b: a - b
+
 
 BG = 0x000000
 FG = 0xFFFFFF
@@ -44,7 +63,7 @@ def _fmt_time(ms):
 
 
 class Renderer:
-    def __init__(self, lcd=None, use_canvas=True):
+    def __init__(self, lcd=None, use_canvas=True, ticks_ms=None, ticks_diff=None):
         self._lcd = lcd if lcd is not None else _DEFAULT_LCD
         if self._lcd is None:
             raise Exception("M5.Lcd 없음: lcd를 주입하세요")
@@ -59,7 +78,15 @@ class Renderer:
         self._title_w = 0
         self._scrolling = False
         self._offset = 0.0
-        self._last_prog = None   # 마지막으로 그린 (state, progress_ms, duration_ms)
+        self._ticks_ms = ticks_ms or _default_ticks_ms()
+        self._ticks_diff = ticks_diff or _default_ticks_diff()
+        # 진행 표시 기준: 받은 시점의 ticks, 그때의 progress_ms, duration_ms, state
+        self._base_tick = 0
+        self._base_prog = 0
+        self._dur = 0
+        self._pstate = None
+        self._interp = False     # playing이고 duration이 있을 때만 보간
+        self._last_prog = None   # 마지막으로 그린 (state, 표시 초, duration_ms)
         self.redraws = 0
         self.progress_draws = 0
 
@@ -92,7 +119,8 @@ class Renderer:
         return True
 
     def update(self, np):
-        # 매 조회 결과(on_fetch). 같은 곡·상태면 진행 바와 시간만 다시 그린다.
+        # 매 조회 결과(on_fetch). 같은 곡·상태면 진행 기준을 새 값으로 다시 맞추고,
+        # 표시하는 초가 바뀌었으면 진행 바와 시간만 다시 그린다.
         # 곡이나 상태가 바뀐 경우는 뒤이어 오는 render(on_change)가 전체를 그린다.
         key = (np.get("state"), np.get("track_id"), np.get("error"))
         if key != self._last_key:
@@ -100,29 +128,26 @@ class Renderer:
         state = np.get("state")
         if state not in ("playing", "paused") or not np.get("track_id"):
             return False
-        prog = (state, np.get("progress_ms") or 0, np.get("duration_ms") or 0)
-        if prog == self._last_prog:
-            return False
-        lcd = self._lcd
-        lcd.startWrite()
-        self._draw_progress(np, state)
-        lcd.endWrite()
-        self.progress_draws += 1
-        return True
+        self._set_base(np, state)
+        return self._show_progress(self._base_prog)
 
     def tick(self, ms):
-        if not self._scrolling:
-            return False
-        loop = self._title_w + SCROLL_GAP
-        self._offset = (self._offset + SCROLL_PX_PER_SEC * ms / 1000) % loop
-        self._draw_title_scroll()
-        return True
+        drew = False
+        if self._scrolling:
+            loop = self._title_w + SCROLL_GAP
+            self._offset = (self._offset + SCROLL_PX_PER_SEC * ms / 1000) % loop
+            self._draw_title_scroll()
+            drew = True
+        if self._interp:
+            drew = self._show_progress(self._interp_prog()) or drew
+        return drew
 
     def status(self, msg):
         lcd = self._lcd
         self._scrolling = False
         self._last_key = None   # 다음 render는 무조건 다시 그린다
         self._last_prog = None
+        self._interp = False
         msg = str(msg)
         _, _, w, _ = self._box("title")
         # 제목 크기로 칸에 안 들어가면 본문 크기로 줄인다(경로 같은 긴 문구가 잘리지 않게)
@@ -137,6 +162,33 @@ class Renderer:
         return int(self._offset)
 
     # ---- 내부 ----
+
+    def _set_base(self, np, state):
+        # 받은 시점이 기준이다(on_fetch/on_change는 fetch()가 끝난 직후 불린다)
+        self._base_tick = self._ticks_ms()
+        self._base_prog = np.get("progress_ms") or 0
+        self._dur = np.get("duration_ms") or 0
+        self._pstate = state
+        self._interp = state == "playing" and self._dur > 0
+
+    def _interp_prog(self):
+        el = self._ticks_diff(self._ticks_ms(), self._base_tick)
+        prog = self._base_prog + max(0, el)
+        if prog >= self._dur:
+            prog = self._dur        # 끝을 넘으면 멈춘다. 다음 곡은 조회가 알려 준다
+            self._interp = False
+        return prog
+
+    def _show_progress(self, prog):
+        # 표시하는 초가 바뀔 때만 그린다
+        if (self._pstate, int(prog // 1000), self._dur) == self._last_prog:
+            return False
+        lcd = self._lcd
+        lcd.startWrite()
+        self._draw_progress(prog)
+        lcd.endWrite()
+        self.progress_draws += 1
+        return True
 
     def _box(self, name):
         b = self._layout[name]
@@ -192,6 +244,7 @@ class Renderer:
         self._scrolling = False
         self._offset = 0.0
         self._last_prog = None
+        self._interp = False
         lcd.startWrite()
         lcd.clear(BG)
         if state == "error":
@@ -219,13 +272,14 @@ class Renderer:
 
         self._text_in_box("artist", np.get("artist") or "", SUB, BODY_SIZE)
         self._text_in_box("album", np.get("album") or "", DIM, BODY_SIZE)
-        self._draw_progress(np, state)
+        self._set_base(np, state)
+        self._draw_progress(self._base_prog)
 
-    def _draw_progress(self, np, state):
+    def _draw_progress(self, prog):
         lcd = self._lcd
+        state = self._pstate
         px, py, pw, ph = self._box("progress_bar")
-        dur = np.get("duration_ms") or 0
-        prog = np.get("progress_ms") or 0
+        dur = self._dur
         fill = int(pw * prog / dur) if dur > 0 else 0
         fill = max(0, min(pw, fill))
         lcd.fillRect(px, py, pw, ph, DIM)
@@ -236,7 +290,7 @@ class Renderer:
         if state == "paused":
             t = MSG_PAUSED + "  " + t
         self._text_in_box("time", t, SUB, BODY_SIZE, fit=False)
-        self._last_prog = (state, prog, dur)
+        self._last_prog = (state, int(prog // 1000), dur)
 
     def _draw_title_scroll(self):
         c = self._title_canvas
