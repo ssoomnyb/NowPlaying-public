@@ -4,6 +4,7 @@
 # 사용:
 #   .\tools\upload_tab5_config.ps1 -Port COM4 -DryRun   # 키 이름만 확인 (Wi-Fi 입력 없음, 업로드 없음)
 #   .\tools\upload_tab5_config.ps1 -Port COM4           # SSID, 비밀번호를 물어본 뒤 업로드
+#   .\tools\upload_tab5_config.ps1 -Port COM4 -ArtPx 640 -DryRun   # art_px 키가 들어가는지 확인
 #
 # 값(토큰, client_id, SSID, 비밀번호)은 어디에도 출력하지 않는다. 키 이름과 결과만 출력한다.
 # Spotify 값은 PC 허브와 같은 secrets\spotify.json에서 읽는다(tools\auth_spotify.py가 만드는 파일).
@@ -15,6 +16,9 @@ param(
     [string]$SecretsPath = "",
     [string]$Python = "python",
     [switch]$NoDebug,          # config.json에 "debug": false (기기 로그 끄기)
+    # 앨범 이미지 선호 너비(px). 0이면 키를 넣지 않고 기기 기본값(app.py ART_PX=300)을 쓴다.
+    # Spotify가 주는 크기는 64, 300, 640. 기기는 이 값 이상 중 가장 작은 것을 고른다(없으면 가장 큰 것).
+    [ValidateRange(0, 640)][int]$ArtPx = 0,
     [switch]$DryRun,
     [int]$RetryDelaySec = 5,
     # 주지 않으면 물어본다. Password는 SecureString만 받으므로 명령줄에 평문으로 적을 수 없다.
@@ -32,6 +36,7 @@ $DevicePath = "/flash/config.json"
 # core/sources/spotify.py가 읽는 키, targets/tab5/app.py가 읽는 키
 $SpotifyKeys = @("client_id", "refresh_token")
 $Keys = @("source", "ssid", "password") + $SpotifyKeys + @("secrets_path", "debug")
+if ($ArtPx -gt 0) { $Keys += "art_px" }
 
 if (-not (Test-Path -LiteralPath $SecretsPath)) {
     Write-Error "토큰 파일이 없습니다: $SecretsPath (먼저 python tools\auth_spotify.py 실행)"
@@ -46,6 +51,7 @@ if ($missing.Count -gt 0) {
 
 Write-Host ("config.json 키: " + ($Keys -join ", "))
 Write-Host "올릴 위치: :$DevicePath (port=$Port)"
+if ($ArtPx -gt 0) { Write-Host "art_px: $ArtPx" }
 if ($DryRun) {
     Write-Host "DryRun: 올리지 않음"
     exit 0
@@ -70,6 +76,7 @@ try {
         secrets_path  = $DevicePath
         debug         = (-not $NoDebug)
     }
+    if ($ArtPx -gt 0) { $cfg["art_px"] = $ArtPx }
     $json = $cfg | ConvertTo-Json -Compress
 
     $tmp = [IO.Path]::GetTempFileName()

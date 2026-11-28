@@ -1,7 +1,7 @@
-# 개발용 의존성: pip install -r requirements-dev.txt
-# pyproject.toml의 [project] dependencies와 맞춘다.
-# (core/, targets/ 등이 최상위에 나란히 있어 `pip install -e .[dev]`는 setuptools가 거부한다)
+# Dev dependencies: pip install -r requirements-dev.txt
+# Keep in sync with [project] dependencies in pyproject.toml.
+# (setuptools rejects `pip install -e .[dev]` because core/, targets/ etc. sit side by side at the top level)
 requests>=2.32
 pytest>=9.2
-# Tab5 업로드: tools\deploy_tab5.ps1, tools\upload_tab5_config.ps1
+# Tab5 upload: tools\deploy_tab5.ps1, tools\upload_tab5_config.ps1
 mpremote>=1.29
