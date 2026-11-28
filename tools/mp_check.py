@@ -131,6 +131,21 @@ check("update progress", r.update(model.make("fake", "playing", track_id="a", ti
 check("update no clear", "clear" not in lcd.names() and lcd.strings() == ["0:01 / 0:01"])
 check("update other track skip", not r.update(model.make("fake", "playing", track_id="b")))
 
+# 대기 화면: 레코드판 원호, 점, 마지막 확인 시각 (time.localtime, % 포맷, 각도 나머지)
+lcd5 = FakeLcd()
+r5 = R.Renderer(lcd=lcd5, ticks_ms=lambda: 0)
+r5.begin(layout.LAYOUT)
+r5.render(model.make("fake", "idle", fetched_at=1700000000))
+check("idle text", R.MSG_IDLE in lcd5.strings() and
+      any(s.startswith(R.MSG_LAST_CHECK) for s in lcd5.strings()))
+check("idle disc", any(c[0] == "fillArc" and c[7] == R.SHEEN for c in lcd5.calls))
+lcd5.reset()
+for _i in range(500):
+    r5.tick(33)
+_arcs5 = [c for c in lcd5.calls if c[0] == "fillArc"]
+check("idle spin arcs", len(_arcs5) > 0 and all(0 <= c[5] <= c[6] <= 360 for c in _arcs5))
+check("idle no clear", "clear" not in lcd5.names())
+
 # 진행 보간: 가짜 ticks_ms + 기기와 같은 time.ticks_diff(MicroPython이면 진짜)
 _tk = [0]
 lcd3 = FakeLcd()

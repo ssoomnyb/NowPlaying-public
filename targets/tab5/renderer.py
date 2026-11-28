@@ -5,6 +5,8 @@
 #  - 문서에 있는 것만 쓴다: width, height, setRotation, clear, fillRect, setFont,
 #    setTextColor, setTextSize, drawString, textWidth, fontHeight,
 #    startWrite, endWrite, newCanvas(w, h, bpp, psram), canvas.push(x, y)
+#  - 대기 화면만 fillCircle, drawCircle, fillArc(x, y, r0, r1, 각도0, 각도1, 색)도 쓴다.
+#    없으면 건너뛴다(getattr). 기기 확인: tools/check_tab5_idle.py
 #  - 색은 RGB888 정수(0xFFFFFF)다. 문서에 색 상수(COLOR.WHITE 등)는 없다.
 #  - 한글 폰트는 M5.Lcd.FONTS.AlibabaSansKR24 (EFontKR24는 deprecated)
 #  - drawJpg(bytes, x, y, maxW, maxH, offX, offY, scaleX, scaleY): 메모리 bytes로 그려진다.
@@ -59,8 +61,23 @@ BODY_SIZE = 1
 SCROLL_PX_PER_SEC = 60
 SCROLL_GAP = 80     # 제목이 한 바퀴 돌 때 끝과 처음 사이 간격(px)
 
-MSG_IDLE = "재생 중인 곡 없음"
+MSG_IDLE = "노래를 기다리는 중"
+MSG_IDLE_SUB = "Spotify에서 재생하면 바로 나와요"
+MSG_LAST_CHECK = "마지막 확인 "
 MSG_PAUSED = "일시정지"
+
+# 대기 화면 레코드판. 판은 한 번 그리고, 프레임마다 밝은 줄무늬 2개와 라벨 쐐기만
+# 원호(fillArc)로 조금씩 다시 그려 도는 것처럼 보이게 한다(전체를 다시 그리지 않는다).
+# fillArc가 없으면 판은 멈춘 채로 둔다. 각도는 도(degree), 3시 방향 0도, 시계 방향.
+DISC = 0x121212
+GROOVE = 0x1E1E1E
+SHEEN = 0x3A3A3A
+WEDGE = 0x14833B
+SPIN_DEG_PER_SEC = 30    # 12초에 한 바퀴. 조회 중 멈칫거림이 덜 보이게 천천히
+SPIN_MIN_STEP = 2        # 이 각도 이상 돌았을 때만 다시 그린다
+SHEEN_SPAN = 34          # 줄무늬 하나의 길이(도)
+WEDGE_SPAN = 40
+DOT_MS = 400             # 점 세 개가 하나씩 켜지는 간격
 
 
 def _fmt_time(ms):
@@ -102,6 +119,15 @@ class Renderer:
         self._art_size = None
         self.redraws = 0
         self.progress_draws = 0
+        # 대기 화면
+        self._idle = False
+        self._angle = 0.0        # 마지막으로 그린 각도
+        self._spin = 0.0         # 지금 각도(그리기 전)
+        self._idle_ms = 0
+        self._dot_phase = -1
+        self._last_check = None  # 마지막으로 그린 "마지막 확인" 문구
+        self._disc = None        # (cx, cy, r, 줄무늬 두 개의 (안, 밖) 반지름, 라벨 반지름)
+        self.idle_draws = 0
 
     # ---- 인터페이스 ----
 
@@ -139,6 +165,8 @@ class Renderer:
         if key != self._last_key:
             return False
         state = np.get("state")
+        if self._idle:
+            return self._draw_last_check(np)
         if state not in ("playing", "paused") or not np.get("track_id"):
             return False
         self._set_base(np, state)
@@ -153,11 +181,14 @@ class Renderer:
             drew = True
         if self._interp:
             drew = self._show_progress(self._interp_prog()) or drew
+        if self._idle:
+            drew = self._tick_idle(ms) or drew
         return drew
 
     def status(self, msg):
         lcd = self._lcd
         self._scrolling = False
+        self._idle = False
         self._last_key = None   # 다음 render는 무조건 다시 그린다
         self._last_prog = None
         self._interp = False
@@ -290,6 +321,7 @@ class Renderer:
         lcd = self._lcd
         state = np.get("state")
         self._scrolling = False
+        self._idle = False
         self._offset = 0.0
         self._last_prog = None
         self._interp = False
@@ -301,7 +333,7 @@ class Renderer:
             self._text_in_box("title", "오류", FG, TITLE_SIZE)
             self._text_in_box("artist", str(np.get("error") or "알 수 없는 오류"), SUB, BODY_SIZE)
         elif state == "idle" or not np.get("track_id"):
-            self._text_in_box("title", MSG_IDLE, SUB, TITLE_SIZE)
+            self._draw_idle(np)
         else:
             self._draw_track(np, state)
         lcd.endWrite()
@@ -379,6 +411,138 @@ class Renderer:
             self._drop_art()       # 다른 이미지: 메모리에서 버린다
         if url != self._art_tried:
             self._art_req = url
+
+    # ---- 대기 화면 ----
+
+    def _draw_idle(self, np):
+        # startWrite 안에서 부른다(_draw_np)
+        lay = self._layout
+        if "idle_disc" not in lay:
+            self._text_in_box("title", MSG_IDLE, SUB, TITLE_SIZE)   # 배치가 없으면 예전처럼
+            return
+        self._idle = True
+        self._idle_ms = 0
+        self._dot_phase = -1
+        self._last_check = None
+        self._draw_disc()
+        self._text_in_box("idle_title", MSG_IDLE, FG, TITLE_SIZE)
+        self._text_in_box("idle_sub", MSG_IDLE_SUB, SUB, BODY_SIZE)
+        self._draw_dots(0)
+        self._draw_last_check(np, write=False)
+
+    def _draw_disc(self):
+        lcd = self._lcd
+        self._disc = None
+        if getattr(lcd, "fillCircle", None) is None:
+            return
+        d = self._layout["idle_disc"]
+        s = min(self._sx, self._sy)
+        cx, cy, r = int(d["x"] * self._sx), int(d["y"] * self._sy), int(d["r"] * s)
+        label = int(r * 0.36)
+        lcd.fillCircle(cx, cy, r, DISC)
+        # 홈: 바깥에서 안쪽으로. 줄무늬는 홈 사이 띠에만 그려 홈 선을 지우지 않는다
+        step = max(4, int(r * 0.08))
+        grooves = []
+        g = r - max(4, int(r * 0.05))
+        while g > label + step // 2:
+            grooves.append(g)
+            if getattr(lcd, "drawCircle", None) is not None:
+                lcd.drawCircle(cx, cy, g, GROOVE)
+            g -= step
+        bands = []
+        for i in sorted(set((1, len(grooves) - 3))):
+            if 0 <= i < len(grooves) - 1:
+                bands.append((grooves[i + 1] + 2, grooves[i] - 2))
+        lcd.fillCircle(cx, cy, label, ACCENT)
+        self._disc = (cx, cy, r, bands, label)
+        self._angle = self._spin
+        if getattr(lcd, "fillArc", None) is not None:
+            self._draw_marks(self._angle, None)
+        lcd.fillCircle(cx, cy, max(3, int(r * 0.04)), BG)   # 가운데 구멍
+
+    def _arc(self, cx, cy, r0, r1, a0, a1, color):
+        # a0에서 a1까지(a0 <= a1, 한 바퀴 안). 360을 넘으면 둘로 나눈다
+        span = max(0, a1 - a0)
+        if span <= 0:
+            return
+        a0 = a0 % 360
+        a1 = a0 + span
+        lcd = self._lcd
+        if a1 <= 360:
+            lcd.fillArc(cx, cy, r0, r1, a0, a1, color)
+        else:
+            lcd.fillArc(cx, cy, r0, r1, a0, 360, color)
+            lcd.fillArc(cx, cy, r0, r1, 0, a1 - 360, color)
+
+    def _draw_marks(self, new, old):
+        # old=None이면 새로 그리고, 아니면 old에서 new로 옮긴다: 뒤쪽은 지우고 앞쪽만 칠한다
+        cx, cy, r, bands, label = self._disc
+        marks = []
+        for i, (r0, r1) in enumerate(bands):
+            marks.append((r0, r1, i * 180, SHEEN_SPAN, DISC, SHEEN))
+        hole = max(3, int(r * 0.04))
+        marks.append((hole + 3, label - 4, 90, WEDGE_SPAN, ACCENT, WEDGE))
+        for r0, r1, base, span, bg, fg in marks:
+            s1 = base + new
+            if old is None or new - old >= span:
+                if old is not None:
+                    self._arc(cx, cy, r0, r1, base + old, base + old + span, bg)
+                self._arc(cx, cy, r0, r1, s1, s1 + span, fg)
+            else:
+                s0 = base + old
+                self._arc(cx, cy, r0, r1, s0, s1, bg)
+                self._arc(cx, cy, r0, r1, s0 + span, s1 + span, fg)
+
+    def _draw_dots(self, phase):
+        lcd = self._lcd
+        if getattr(lcd, "fillCircle", None) is None:
+            return
+        d = self._layout["idle_dots"]
+        s = min(self._sx, self._sy)
+        for i in range(3):
+            x = int((d["x"] + i * d["gap"]) * self._sx)
+            lcd.fillCircle(x, int(d["y"] * self._sy), max(2, int(d["r"] * s)),
+                           ACCENT if i == phase else DIM)
+        self._dot_phase = phase
+
+    def _tick_idle(self, ms):
+        lcd = self._lcd
+        self._idle_ms += ms
+        self._spin = (self._spin + SPIN_DEG_PER_SEC * ms / 1000) % 360
+        phase = (self._idle_ms // DOT_MS) % 3
+        turn = (self._spin - self._angle) % 360
+        spin = self._disc is not None and getattr(lcd, "fillArc", None) is not None and turn >= SPIN_MIN_STEP
+        if not spin and phase == self._dot_phase:
+            return False
+        lcd.startWrite()
+        if spin:
+            self._draw_marks(self._angle + turn, self._angle)
+            self._angle = self._spin
+        if phase != self._dot_phase:
+            self._draw_dots(phase)
+        lcd.endWrite()
+        self.idle_draws += 1
+        return True
+
+    def _draw_last_check(self, np, write=True):
+        # 조회할 때마다 시각만 바뀐다. 분이 바뀌었을 때만 다시 그린다
+        t = np.get("fetched_at")
+        if not t or "idle_time" not in self._layout:
+            return False
+        try:
+            lt = time.localtime(int(t))
+            text = MSG_LAST_CHECK + "%02d:%02d" % (lt[3], lt[4])
+        except Exception:
+            return False
+        if text == self._last_check:
+            return False
+        if write:
+            self._lcd.startWrite()
+        self._text_in_box("idle_time", text, DIM, BODY_SIZE, fit=False)
+        if write:
+            self._lcd.endWrite()
+        self._last_check = text
+        return True
 
     def _drop_art(self):
         self._art_cache_url = None

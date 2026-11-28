@@ -75,6 +75,17 @@ class _Recorder:
     def fontHeight(self, font=None):
         return int(24 * self.text_size)
 
+    def fillCircle(self, x, y, r, color=-1):
+        self._rec("fillCircle", x, y, r, color)
+
+    def drawCircle(self, x, y, r, color=-1):
+        self._rec("drawCircle", x, y, r, color)
+
+    def fillArc(self, x, y, r0, r1, angle0, angle1, color=-1):
+        if not (0 <= angle0 <= angle1 <= 360):
+            raise ValueError("arc angles %r %r" % (angle0, angle1))
+        self._rec("fillArc", x, y, r0, r1, angle0, angle1, color)
+
 
 class FakeCanvas(_Recorder):
     def push(self, x, y):

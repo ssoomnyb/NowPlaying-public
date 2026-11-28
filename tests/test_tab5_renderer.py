@@ -126,7 +126,137 @@ def test_playing_output():
 def test_idle_output():
     r, lcd = _renderer()
     r.render(make("fake", "idle"))
+    assert lcd.strings() == [R.MSG_IDLE, R.MSG_IDLE_SUB]   # fetched_at=0이면 시각 없음
+    assert lcd.names()[0] == "startWrite" and lcd.names()[-1] == "endWrite"
+
+
+# ---- 대기 화면 (레코드판) ----
+
+def _idle(r, lcd, fetched_at=0):
+    r.render(make("fake", "idle", fetched_at=fetched_at))
+    lcd.reset()
+
+
+def _arcs(lcd):
+    return [c for c in lcd.calls if c[0] == "fillArc"]
+
+
+def test_idle_draws_disc_label_and_marks():
+    r, lcd = _renderer()
+    r.render(make("fake", "idle"))
+    d = LAYOUT["idle_disc"]
+    circles = [c for c in lcd.calls if c[0] == "fillCircle"]
+    assert ("fillCircle", d["x"], d["y"], d["r"], R.DISC) in circles
+    assert any(c[4] == R.ACCENT and c[1:3] == (d["x"], d["y"]) for c in circles)   # 라벨
+    assert len([c for c in lcd.calls if c[0] == "drawCircle"]) >= 3                # 홈
+    fg = [c for c in _arcs(lcd) if c[7] in (R.SHEEN, R.WEDGE)]
+    assert len([c for c in fg if c[7] == R.SHEEN]) >= 2 and any(c[7] == R.WEDGE for c in fg)
+    # 점 세 개: 첫 번째가 켜짐
+    dots = [c for c in circles if c[2] == LAYOUT["idle_dots"]["y"]]
+    assert [c[4] for c in dots] == [R.ACCENT, R.DIM, R.DIM]
+
+
+def test_idle_spins_with_small_redraws_only():
+    r, lcd = _renderer()
+    _idle(r, lcd)
+    assert r.tick(33) is False            # 1도: 아직 안 그림 (점도 그대로)
+    assert r.tick(67) is True             # 누적 3도
+    names = set(lcd.names())
+    assert "clear" not in names and "drawString" not in names and "fillCircle" not in names
+    arcs = _arcs(lcd)
+    assert arcs and all(0 <= c[5] <= c[6] <= 360 for c in arcs)
+    # 지우는 원호(바탕색)와 새로 칠하는 원호(줄무늬색)가 짝으로
+    assert any(c[7] == R.DISC for c in arcs) and any(c[7] == R.SHEEN for c in arcs)
+    assert any(c[7] == R.ACCENT for c in arcs) and any(c[7] == R.WEDGE for c in arcs)
+    assert lcd.names()[0] == "startWrite" and lcd.names()[-1] == "endWrite"
+
+
+def test_idle_full_turn_wraps_angles():
+    r, lcd = _renderer()
+    _idle(r, lcd)
+    for _ in range(400):                  # 13초가 넘게: 한 바퀴 넘게 돈다
+        r.tick(33)
+    assert all(0 <= c[5] <= c[6] <= 360 for c in _arcs(lcd))
+
+
+def test_idle_large_frame_jump_redraws_marks_whole():
+    r, lcd = _renderer()
+    _idle(r, lcd)
+    r.tick(100)
+    lcd.reset()
+    r._spin = (r._spin + 90) % 360        # 루프가 오래 막힌 뒤처럼 크게 건너뜀
+    assert r.tick(1) is True
+    sheen = [c for c in _arcs(lcd) if c[7] == R.SHEEN]
+    assert sheen and all(c[6] - c[5] <= R.SHEEN_SPAN for c in sheen)
+
+
+def test_idle_dots_cycle():
+    r, lcd = _renderer()
+    _idle(r, lcd)
+    y = LAYOUT["idle_dots"]["y"]
+    lit = []
+    for _ in range(3):
+        lcd.reset()
+        r.tick(R.DOT_MS)
+        dots = [c for c in lcd.calls if c[0] == "fillCircle" and c[2] == y]
+        lit.append([c[4] for c in dots].index(R.ACCENT))
+    assert lit == [1, 2, 0]
+
+
+def test_idle_last_check_time_updates_on_fetch():
+    import time as _t
+    t0 = int(_t.mktime((2026, 11, 28, 18, 5, 0, 0, 0, -1)))
+    r, lcd = _renderer()
+    r.render(make("fake", "idle", fetched_at=t0))
+    assert R.MSG_LAST_CHECK + "18:05" in lcd.strings()
+    lcd.reset()
+    assert r.update(make("fake", "idle", fetched_at=t0 + 20)) is False   # 같은 분: 안 그림
+    assert lcd.calls == []
+    assert r.update(make("fake", "idle", fetched_at=t0 + 60)) is True
+    assert lcd.strings() == [R.MSG_LAST_CHECK + "18:06"]
+    assert lcd.names()[0] == "startWrite" and lcd.names()[-1] == "endWrite"
+
+
+def test_idle_stops_on_track_error_and_status():
+    for after in ("track", "error", "status"):
+        r, lcd = _renderer()
+        _idle(r, lcd)
+        if after == "track":
+            r.render(_np())
+        elif after == "error":
+            r.render(make("fake", "error", error="x"))
+        else:
+            r.status("Wi-Fi 연결 중")
+        lcd.reset()
+        for _ in range(10):
+            r.tick(100)
+        assert _arcs(lcd) == [], after
+        assert not any(c[0] == "fillCircle" and c[2] == LAYOUT["idle_dots"]["y"] for c in lcd.calls), after
+
+
+def test_idle_without_fill_arc_draws_still_disc():
+    lcd = FakeLcd()
+    lcd.fillArc = None                    # 기기에 fillArc가 없을 때
+    r = R.Renderer(lcd=lcd, ticks_ms=_Ticks())
+    r.begin(LAYOUT)
+    lcd.reset()
+    r.render(make("fake", "idle"))
+    assert any(c[0] == "fillCircle" and c[4] == R.DISC for c in lcd.calls)
+    lcd.reset()
+    for _ in range(10):
+        r.tick(100)
+    assert not any(c[0] == "fillArc" for c in lcd.calls)
+    assert any(c[0] == "fillCircle" for c in lcd.calls)   # 점은 계속 돈다
+
+
+def test_idle_without_layout_keys_falls_back_to_text():
+    r, lcd = _renderer()
+    r.begin({k: v for k, v in LAYOUT.items() if not k.startswith("idle_")})
+    lcd.reset()
+    r.render(make("fake", "idle"))
     assert lcd.strings() == [R.MSG_IDLE]
+    lcd.reset()
+    assert r.tick(1000) is False
 
 
 def test_error_output():
