@@ -49,3 +49,33 @@ def test_fake_does_not_import_spotify(monkeypatch):
     monkeypatch.delitem(sys.modules, "core.sources.spotify", raising=False)
     load_source("fake", {"clock": lambda: 1})
     assert "core.sources.spotify" not in sys.modules
+
+
+def test_needs_network_attribute():
+    from core.sources.fake import FakeSource
+    from core.sources.spotify import SpotifySource
+    assert FakeSource.needs_network is False
+    assert SpotifySource.needs_network is True
+
+
+def test_hub_choices_follow_registry_names():
+    import sys
+    from core.sources.registry import NAMES
+    from targets.pc import hub
+    seen = {}
+
+    def fake_run(cfg):
+        seen.update(cfg)
+
+    import targets.pc.app as pc_app
+    orig = pc_app.run
+    pc_app.run = fake_run
+    argv = sys.argv
+    try:
+        for name in NAMES:
+            sys.argv = ["hub", "--source", name]
+            hub.main()
+            assert seen["source"] == name
+    finally:
+        pc_app.run = orig
+        sys.argv = argv

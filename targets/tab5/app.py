@@ -221,8 +221,8 @@ def _run(config, env, box):
         renderer.status(str(e)[:64])
         return None
 
-    # fake는 네트워크가 필요 없어서 Wi-Fi 없이 화면만 확인할 수 있다
-    if name != "fake":
+    # 네트워크가 필요 없는 소스(fake)는 Wi-Fi 없이 화면만 확인할 수 있다
+    if getattr(source, "needs_network", True):
         renderer.status("Wi-Fi 연결 중")
         connect = env.get("connect_wifi") or (lambda s, p: _connect_wifi(s, p, log=log))
         if not connect(config.get("ssid", ""), config.get("password", "")):
