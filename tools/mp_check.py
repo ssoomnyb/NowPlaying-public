@@ -93,6 +93,28 @@ e4 = engine.Engine(_mk_auth((400, '{"error":"invalid_client"}', {})), lambda: 17
 e4.tick()
 check("other 400 retries", not e4.stopped() and e4.next_wait() == 10 and _posts[0] == 1)
 
+# idle 단계: 처음 IDLE_FAST_FOR_S초는 IDLE_FAST_S초, 그 뒤 POLL_IDLE_SEC, playing이면 초기화
+class _Seq:
+    id = "x"
+
+    def __init__(self, states):
+        self.s = states
+
+    def fetch(self, now):
+        st = self.s.pop(0) if len(self.s) > 1 else self.s[0]
+        return model.make("x", st, track_id="t" if st == "playing" else "", fetched_at=now)
+
+
+_clk6 = [1700000000]
+e6 = engine.Engine(_Seq(["idle"] * 40 + ["playing", "idle"]), lambda: _clk6[0], lambda np: None)
+_w6 = []
+for _i in range(42):
+    e6.tick()
+    _w6.append(e6.next_wait())
+    _clk6[0] += e6.next_wait()
+check("idle fast then slow", _w6[0] == engine.IDLE_FAST_S and _w6[39] == engine.POLL_IDLE_SEC)
+check("idle reset after playing", _w6[41] == engine.IDLE_FAST_S)
+
 # spotify: 가짜 http로 Bearer f-string, 오류 f-string, 파싱
 calls = []
 body = json.dumps({

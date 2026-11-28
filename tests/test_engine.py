@@ -185,7 +185,7 @@ def test_next_wait_idle():
     np = make("fake", "idle")
     engine = Engine(_FixedSource(np), lambda: 1, lambda _: None)
     engine.tick()
-    assert engine.next_wait() == POLL_IDLE_SEC
+    assert engine.next_wait() == IDLE_FAST_S    # idle 직후는 빠른 단계(긴 경우는 아래 test_idle_fast_then_normal)
 
 
 def test_paused_next_wait():
@@ -241,3 +241,80 @@ def test_log_line_includes_error_message():
     engine = Engine(_ErrorSource(), _clock_seq(1), lambda np: None, log=logs.append)
     engine.tick()
     assert logs[0].endswith("error=boom")
+
+
+# ---- idle 단계: 처음 IDLE_FAST_FOR_S초는 IDLE_FAST_S초마다 ----
+
+from core.engine import IDLE_FAST_S, IDLE_FAST_FOR_S
+
+
+class _SeqSource:
+    """states를 차례로 돌려준다. "429"면 RateLimited(60)."""
+    id = "fake"
+
+    def __init__(self, states):
+        self._states = list(states)
+
+    def fetch(self, now):
+        s = self._states.pop(0) if len(self._states) > 1 else self._states[0]
+        if s == "429":
+            raise RateLimited(60)
+        return make("fake", s, track_id="t" if s in ("playing", "paused") else "",
+                    duration_ms=600000, fetched_at=now)
+
+
+def _run_waits(states, n, t0=1000):
+    # 엔진이 정한 간격대로 시계를 옮기며 n번 조회: [(조회 시각, 다음 간격), ...]
+    t = [t0]
+    eng = Engine(_SeqSource(states), lambda: t[0], lambda np: None)
+    out = []
+    for _ in range(n):
+        eng.tick()
+        out.append((t[0] - t0, eng.next_wait()))
+        t[0] += eng.next_wait()
+    return out
+
+
+def test_idle_fast_then_normal():
+    waits = _run_waits(["idle"], 30)
+    fast = [w for at, w in waits if at < IDLE_FAST_FOR_S]
+    slow = [w for at, w in waits if at >= IDLE_FAST_FOR_S]
+    assert fast and all(w == IDLE_FAST_S for w in fast)
+    assert len(fast) == IDLE_FAST_FOR_S // IDLE_FAST_S
+    assert slow and all(w == POLL_IDLE_SEC for w in slow)
+
+
+def test_idle_playing_idle_restarts_fast():
+    # 200초 idle(느린 단계까지) -> playing -> 다시 idle이면 5초부터
+    n_idle = 30
+    states = ["idle"] * n_idle + ["playing"] + ["idle"] * 5
+    waits = _run_waits(states, n_idle + 1 + 5)
+    assert waits[n_idle - 1][1] == POLL_IDLE_SEC
+    assert waits[n_idle][1] == POLL_PLAYING_SEC
+    assert [w for _at, w in waits[n_idle + 1:]] == [IDLE_FAST_S] * 5
+
+
+def test_idle_paused_also_resets():
+    waits = _run_waits(["idle"] * 30 + ["paused", "idle"], 32)
+    assert waits[-1][1] == IDLE_FAST_S
+
+
+def test_429_retry_after_wins_and_does_not_restart_fast():
+    # idle 중 429: 60초 기다리고, 빠른 단계는 처음 idle 시각 기준으로 이어진다
+    waits = _run_waits(["idle", "429", "idle", "idle"], 4)
+    assert waits[0] == (0, IDLE_FAST_S)
+    assert waits[1] == (IDLE_FAST_S, 60)
+    assert waits[2][0] == IDLE_FAST_S + 60 and waits[2][1] == IDLE_FAST_S   # 65초 < 120초
+    waits = _run_waits(["idle"] * 22 + ["429", "idle"], 24)
+    at, w = waits[22]
+    assert w == 60
+    assert waits[23] == (at + 60, POLL_IDLE_SEC)   # 빠른 단계는 이미 끝남, 다시 5초가 되지 않는다
+
+
+def test_retry_after_wins_over_idle_on_early_tick():
+    t = [1000]
+    eng = Engine(_SeqSource(["429", "idle"]), lambda: t[0], lambda np: None)
+    eng.tick()
+    t[0] += 10
+    assert eng.tick() is None          # 아직 Retry-After 안: 조회하지 않는다
+    assert eng.next_wait() == 50

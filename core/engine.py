@@ -4,6 +4,10 @@ from core.model import make, is_changed
 POLL_PLAYING_SEC = 10
 POLL_PAUSED_SEC = 10
 POLL_IDLE_SEC = 30
+# idle이 된 뒤 IDLE_FAST_FOR_S초 동안은 IDLE_FAST_S초마다 조회한다(다시 재생하면 빨리 돌아오게).
+# 그 뒤로는 POLL_IDLE_SEC. playing·paused가 되면 처음부터 다시 센다.
+IDLE_FAST_S = 5
+IDLE_FAST_FOR_S = 120
 _ERROR_BASE = 10
 _ERROR_MAX = 300
 # 인증이 만료되면 조회를 멈춘다. 멈춘 뒤 tick()은 소스를 부르지 않고, next_wait()은 이 값을 준다
@@ -34,6 +38,7 @@ class Engine:
         self._last_wait = POLL_IDLE_SEC
         self._log = log
         self._stopped = False
+        self._idle_since = None   # idle이 시작된 시각(clock). idle이 아니면 None
 
     def stopped(self):
         return self._stopped
@@ -69,6 +74,7 @@ class Engine:
             except Exception as e:
                 self._callback_error("on_fetch", e)
 
+        self._track_idle(np, now)
         wait = self._compute_wait(np, now)
         self._last_wait = wait
 
@@ -108,9 +114,23 @@ class Engine:
         except Exception:
             pass
 
+    def _track_idle(self, np, now):
+        # idle 단계: 처음 idle이 된 시각을 기억한다. playing·paused가 되면 초기화.
+        # error(429, 네트워크 등)는 단계를 바꾸지 않는다: idle 중 잠깐 실패했다고
+        # 빠른 조회를 처음부터 다시 하면 429 직후에 5초 조회가 이어질 수 있다.
+        state = np.get("state")
+        if state == "idle":
+            if self._idle_since is None:
+                self._idle_since = now
+        elif state != "error":
+            self._idle_since = None
+
     def _compute_wait(self, np, now):
+        # 우선순위: 인증 만료 멈춤 > 429 Retry-After > 상태별 간격
         if self._stopped:
             return STOPPED_WAIT_SEC
+        if self._retry_after > now:
+            return self._retry_after - now
         state = np.get("state")
         if state == "playing":
             dur = np.get("duration_ms", 0)
@@ -124,6 +144,8 @@ class Engine:
         if state == "paused":
             return POLL_PAUSED_SEC
         if state == "idle":
+            if self._idle_since is not None and now - self._idle_since < IDLE_FAST_FOR_S:
+                return IDLE_FAST_S
             return POLL_IDLE_SEC
         if state == "error":
             if self._retry_after > now:
