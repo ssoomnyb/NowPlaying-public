@@ -59,6 +59,40 @@ fs = fake.FakeSource(lambda: 100)
 np = fs.fetch(100)
 check("fake fetch", np["state"] in ("playing", "paused", "idle"))
 
+# 토큰 만료: 400 invalid_grant -> AuthExpired(예외 클래스 상속), 엔진은 멈추고 재시도하지 않는다.
+# 다른 400은 일반 오류로 백오프 재시도. 본문은 str(어댑터 r.text)과 bytes 둘 다 확인
+_posts = [0]
+
+
+def _mk_auth(resp):
+    def _post(url, data=None, headers=None):
+        _posts[0] += 1
+        return resp
+    return spotify.SpotifySource(
+        http={"get": lambda url, headers=None: (204, "", {}), "post": _post},
+        store_read=lambda p: {"refresh_token": "RT_X", "client_id": "C"},
+        store_write=lambda p, d: None)
+
+
+for _b in ('{"error":"invalid_grant"}', b'{"error":"invalid_grant"}'):
+    _posts[0] = 0
+    _clk3 = [1700000000]
+    _logs3 = []
+    _ch3 = []
+    e3 = engine.Engine(_mk_auth((400, _b, {})), lambda: _clk3[0], _ch3.append, log=_logs3.append)
+    e3.tick()
+    for _i in range(3):
+        _clk3[0] += engine.STOPPED_WAIT_SEC
+        e3.tick()
+    check("auth expired stop", e3.stopped() and _posts[0] == 1 and
+          _ch3[0]["error"] == engine.AUTH_EXPIRED_ERROR and
+          e3.next_wait() == engine.STOPPED_WAIT_SEC)
+    check("auth expired log", "next=stopped" in _logs3[0] and "RT_X" not in _logs3[0])
+_posts[0] = 0
+e4 = engine.Engine(_mk_auth((400, '{"error":"invalid_client"}', {})), lambda: 1700000000, lambda np: None)
+e4.tick()
+check("other 400 retries", not e4.stopped() and e4.next_wait() == 10 and _posts[0] == 1)
+
 # spotify: 가짜 http로 Bearer f-string, 오류 f-string, 파싱
 calls = []
 body = json.dumps({

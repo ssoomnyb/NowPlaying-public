@@ -1,7 +1,7 @@
 import json
 from core.sources.base import Source
 from core.model import make
-from core.engine import RateLimited
+from core.engine import RateLimited, AuthExpired
 
 TOKEN_URL = "https://accounts.spotify.com/api/token"
 API_URL = "https://api.spotify.com/v1/me/player/currently-playing?locale=ko-KR"
@@ -77,6 +77,10 @@ class SpotifySource(Source):
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
         if status != 200:
+            # refresh token 만료·취소: 400 + {"error": "invalid_grant"}. 재시도해도 안 되니
+            # 엔진이 조회를 멈추게 한다. 응답 본문(설명 문구 등)은 예외에 넣지 않는다.
+            if status == 400 and _error_code(body) == "invalid_grant":
+                raise AuthExpired("invalid_grant")
             raise Exception(f"token refresh {status}")
 
         resp = json.loads(body)
@@ -85,6 +89,18 @@ class SpotifySource(Source):
         if "refresh_token" in resp:
             data["refresh_token"] = resp["refresh_token"]
             self._store_write(self._secrets_path, data)
+
+
+def _error_code(body):
+    # 토큰 엔드포인트 오류 본문의 "error" 값. JSON이 아니면 None
+    try:
+        d = json.loads(body)
+        if isinstance(d, dict):
+            e = d.get("error")
+            return e if isinstance(e, str) else None
+    except Exception:
+        pass
+    return None
 
 
 def _header(headers, name):

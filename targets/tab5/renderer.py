@@ -35,6 +35,11 @@ try:
 except ImportError:
     LAYOUT = None
 
+try:
+    from core.engine import AUTH_EXPIRED_ERROR
+except ImportError:
+    AUTH_EXPIRED_ERROR = "PC에서 재인증 필요"
+
 def _default_ticks_ms():
     f = getattr(time, "ticks_ms", None)
     if f is not None:
@@ -65,6 +70,12 @@ MSG_IDLE = "노래를 기다리는 중"
 MSG_IDLE_SUB = "Spotify에서 재생하면 바로 나와요"
 MSG_LAST_CHECK = "마지막 확인 "
 MSG_PAUSED = "일시정지"
+
+# 인증 만료(엔진이 조회를 멈춤): 일반 "오류"와 다르게 주황 제목 + 할 일
+WARN = 0xF59B23
+MSG_REAUTH = "재인증 필요"
+MSG_REAUTH_HOW = "PC에서 python tools\\auth_spotify.py 실행"
+MSG_REAUTH_NEXT = "그다음 설정을 다시 올리고 기기를 재시작"
 
 # 대기 화면 레코드판. 판은 한 번 그리고, 프레임마다 밝은 줄무늬 2개와 라벨 쐐기만
 # 원호(fillArc)로 조금씩 다시 그려 도는 것처럼 보이게 한다(전체를 다시 그리지 않는다).
@@ -329,7 +340,11 @@ class Renderer:
         self._art_req = None
         lcd.startWrite()
         lcd.clear(BG)
-        if state == "error":
+        if state == "error" and np.get("error") == AUTH_EXPIRED_ERROR:
+            self._text_in_box("title", MSG_REAUTH, WARN, TITLE_SIZE)
+            self._text_in_box("artist", MSG_REAUTH_HOW, FG, BODY_SIZE)
+            self._text_in_box("album", MSG_REAUTH_NEXT, SUB, BODY_SIZE)
+        elif state == "error":
             self._text_in_box("title", "오류", FG, TITLE_SIZE)
             self._text_in_box("artist", str(np.get("error") or "알 수 없는 오류"), SUB, BODY_SIZE)
         elif state == "idle" or not np.get("track_id"):

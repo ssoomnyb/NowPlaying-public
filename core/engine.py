@@ -6,11 +6,20 @@ POLL_PAUSED_SEC = 10
 POLL_IDLE_SEC = 30
 _ERROR_BASE = 10
 _ERROR_MAX = 300
+# 인증이 만료되면 조회를 멈춘다. 멈춘 뒤 tick()은 소스를 부르지 않고, next_wait()은 이 값을 준다
+# (Tab5 루프와 PC 스레드가 그대로 돌되, 조회는 하지 않는다).
+STOPPED_WAIT_SEC = 3600
+AUTH_EXPIRED_ERROR = "PC에서 재인증 필요"   # 화면이 이 문구로 일반 오류와 구분한다
 
 
 class RateLimited(Exception):
     def __init__(self, wait):
         self.wait = wait
+
+
+class AuthExpired(Exception):
+    # 다시 로그인하기 전에는 갱신이 성공할 수 없다(예: Spotify invalid_grant). 재시도하지 않는다.
+    pass
 
 
 class Engine:
@@ -24,8 +33,15 @@ class Engine:
         self._error_count = 0
         self._last_wait = POLL_IDLE_SEC
         self._log = log
+        self._stopped = False
+
+    def stopped(self):
+        return self._stopped
 
     def tick(self):
+        if self._stopped:
+            self._last_wait = STOPPED_WAIT_SEC
+            return None
         now = self._clock()
         if now < self._retry_after:
             self._last_wait = max(1, self._retry_after - now)
@@ -40,6 +56,9 @@ class Engine:
             np = make(self._source.id, "error",
                       error=f"호출 제한, {e.wait}초 후 재시도",
                       fetched_at=now)
+        except AuthExpired:
+            self._stopped = True   # 재시도하지 않는다. 다시 시작해야 조회한다
+            np = make(self._source.id, "error", error=AUTH_EXPIRED_ERROR, fetched_at=now)
         except Exception as e:
             self._error_count += 1
             np = make(self._source.id, "error", error=str(e)[:64], fetched_at=now)
@@ -64,7 +83,7 @@ class Engine:
             if retry_after is not None:
                 parts.append(f"Retry-After={retry_after}")
             parts.append(f"track_id={np.get('track_id', '')} progress={np.get('progress_ms', 0)}ms")
-            parts.append(f"next={wait:.0f}s")
+            parts.append("next=stopped" if self._stopped else f"next={wait:.0f}s")
             if np.get("state") == "error":
                 # 화면에 보이는 짧은 문구와 같다(토큰은 들어가지 않는다)
                 parts.append("error=" + str(np.get("error")))
@@ -90,6 +109,8 @@ class Engine:
             pass
 
     def _compute_wait(self, np, now):
+        if self._stopped:
+            return STOPPED_WAIT_SEC
         state = np.get("state")
         if state == "playing":
             dur = np.get("duration_ms", 0)

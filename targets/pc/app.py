@@ -6,7 +6,7 @@
 import threading
 import time
 
-from core.engine import Engine
+from core.engine import Engine, AUTH_EXPIRED_ERROR
 from core.sources.registry import load_source
 
 DEFAULT_SOURCE = "fake"
@@ -28,6 +28,11 @@ class HubRenderer:
 
     def render(self, np):
         # 곡이나 상태가 바뀔 때만(on_change)
+        if np.get("state") == "error" and np.get("error") == AUTH_EXPIRED_ERROR:
+            # 엔진이 조회를 멈췄다. 토큰 값은 넣지 않는다
+            self._out("[auth] Spotify refresh token 만료(invalid_grant), 조회 멈춤: "
+                      "python tools\\auth_spotify.py 실행 후 허브를 다시 시작하세요")
+            return
         if np.get("title"):
             label = "%s - %s" % (np.get("title", ""), np.get("artist", ""))
         else:
