@@ -3,5 +3,7 @@
 # (setuptools rejects `pip install -e .[dev]` because core/, targets/ etc. sit side by side at the top level)
 requests>=2.32
 pytest>=9.2
+# Font tool: tools\make_vlw.py renders TTF/OTF glyphs into .vlw (tests/test_make_vlw.py)
+pillow>=11
 # Tab5 upload: tools\deploy_tab5.ps1, tools\upload_tab5_config.ps1
 mpremote>=1.29
