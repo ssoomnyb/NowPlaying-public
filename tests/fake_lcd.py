@@ -12,6 +12,15 @@ class _Fonts:
     Montserrat18 = "Montserrat18"
 
 
+def _ints(*vals):
+    # 기기 M5.Lcd처럼 좌표·크기·각도는 정수만 받는다(bool도 안 된다)
+    for v in vals:
+        if isinstance(v, bool) or not isinstance(v, int):
+            if isinstance(v, float):
+                raise TypeError("can't convert float to int")
+            raise TypeError("can't convert %s to int" % type(v).__name__)
+
+
 def _char_w(ch):
     return 12 if ord(ch) < 128 else 24
 
@@ -43,6 +52,7 @@ class _Recorder:
         return self._h
 
     def fillRect(self, x, y, w, h, color=-1):
+        _ints(x, y, w, h)
         self._rec("fillRect", x, y, w, h, color)
 
     def fillScreen(self, color=-1):
@@ -67,6 +77,7 @@ class _Recorder:
     def drawString(self, text, x, y, font=None):
         if not isinstance(text, str):
             raise TypeError("drawString needs str")
+        _ints(x, y)
         self._rec("drawString", text, x, y)
 
     def textWidth(self, text, font=None):
@@ -75,9 +86,24 @@ class _Recorder:
     def fontHeight(self, font=None):
         return int(24 * self.text_size)
 
+    def fillCircle(self, x, y, r, color=-1):
+        _ints(x, y, r)
+        self._rec("fillCircle", x, y, r, color)
+
+    def drawCircle(self, x, y, r, color=-1):
+        _ints(x, y, r)
+        self._rec("drawCircle", x, y, r, color)
+
+    def fillArc(self, x, y, r0, r1, angle0, angle1, color=-1):
+        _ints(x, y, r0, r1, angle0, angle1)
+        if not (0 <= angle0 <= angle1 <= 360):
+            raise ValueError("arc angles %r %r" % (angle0, angle1))
+        self._rec("fillArc", x, y, r0, r1, angle0, angle1, color)
+
 
 class FakeCanvas(_Recorder):
     def push(self, x, y):
+        _ints(x, y)
         self._rec("push", x, y)
 
 
@@ -88,6 +114,17 @@ class FakeLcd(_Recorder):
         super().__init__(w, h)
         self.canvas_ok = canvas_ok
         self.canvases = []
+        self.jpg_error = None   # 예외 객체를 넣으면 drawJpg가 그 예외를 낸다
+
+    def drawJpg(self, img, x=0, y=0, maxW=0, maxH=0, offX=0, offY=0, scaleX=1.0, scaleY=0.0):
+        # 기기처럼 bytes를 받고 None을 돌려준다. 기록에는 bytes 대신 길이를 남긴다.
+        if self.jpg_error is not None:
+            raise self.jpg_error
+        self._rec("drawJpg", len(img), x, y, maxW, maxH, offX, offY, scaleX, scaleY)
+        return None
+
+    def jpgs(self):
+        return [c for c in self.calls if c[0] == "drawJpg"]
 
     def setRotation(self, r):
         self._w, self._h = max(self._w, self._h), min(self._w, self._h)
@@ -103,6 +140,7 @@ class FakeLcd(_Recorder):
         self._rec("endWrite")
 
     def newCanvas(self, w, h, bpp=-1, psram=False):
+        _ints(w, h)
         if not self.canvas_ok:
             raise MemoryError("no psram")
         c = FakeCanvas(w, h)

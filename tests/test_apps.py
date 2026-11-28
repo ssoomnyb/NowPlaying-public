@@ -7,7 +7,7 @@ from tests.fake_lcd import FakeLcd
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
-def _one_tick(engine, renderer):
+def _one_tick(engine, renderer, art=None):
     engine.tick()
     renderer.tick(33)
 
@@ -62,7 +62,7 @@ def test_tab5_progress_updates_on_each_fetch_same_track():
     from targets.tab5 import app
     t = [1000]
 
-    def two_ticks(engine, renderer):
+    def two_ticks(engine, renderer, art=None):
         engine.tick()
         t[0] += 10
         engine.tick()
@@ -147,7 +147,7 @@ def test_tab5_run_config_missing():
 def test_tab5_run_catches_exception_and_shows_status(capsys):
     from targets.tab5 import app
 
-    def boom(engine, renderer):
+    def boom(engine, renderer, art=None):
         raise RuntimeError("boom")
 
     env = _tab5_env(loop=boom)
@@ -297,8 +297,25 @@ def test_tab5_spotify_with_device_like_requests2(monkeypatch, capsys):
     assert "RT_FAKE" not in out and "CID_FAKE" not in out and "AT_FAKE" not in out
 
 
-def test_tab5_spotify_429_lowercase_retry_after(monkeypatch, capsys):
+def test_tab5_spotify_429_mixed_case_retry_after(monkeypatch, capsys):
+    # 기기 requests2는 헤더 이름을 서버가 보낸 그대로 둔다. 어댑터가 소문자로 맞춘다.
     app, _r2, env = _spotify_via_requests2(monkeypatch, (429, "", {"Retry-After": "7"}))
     app.run(None, env)
     assert "호출 제한, 7초 후 재시도" in env["lcd"].strings()
     assert "error=호출 제한, 7초 후 재시도" in capsys.readouterr().out
+
+
+def test_tab5_spotify_passes_art_px(monkeypatch):
+    import json as _j
+    playing = _j.dumps({"is_playing": True, "progress_ms": 0, "item": {
+        "id": "t", "name": "n", "duration_ms": 1000, "artists": [],
+        "album": {"name": "a", "images": [{"url": "u640", "width": 640}, {"url": "u300", "width": 300}]}}})
+    app, _r2, env = _spotify_via_requests2(monkeypatch, (200, playing, {}))
+    engine = app.run(None, env)
+    assert engine._source._art_px == app.ART_PX == 300
+    assert engine._last["art_url"] == "u300"
+
+    app, _r2, env = _spotify_via_requests2(monkeypatch, (200, playing, {}))
+    base = env["store_read"]
+    env["store_read"] = lambda p: dict(base(p), art_px=640) if p == app.CONFIG_PATH else {}
+    assert app.run(None, env)._last["art_url"] == "u640"

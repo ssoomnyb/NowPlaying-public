@@ -96,6 +96,39 @@ def _call(method, fn, url, data=None, headers=None):
     return res
 
 
+ART_MAX_BYTES = 500 * 1024   # 640px 193KB(기기 확인)에도 여유가 있게
+
+
+def http_get_bytes(url, max_bytes=ART_MAX_BYTES):
+    # 바이너리(앨범 이미지) GET. (status, bytes 또는 None, 소문자 키 headers)를 돌려준다.
+    #  - 인증 헤더를 보내지 않는다(이미지 CDN에 토큰이 필요 없다)
+    #  - 200이 아니면 본문을 읽지 않고 None
+    #  - Content-Length가 max_bytes를 넘으면 본문을 읽지 않고 예외(requests2는 r.content에서 읽는다)
+    #  - r.text, dir(r)를 쓰지 않는다(바이너리면 UnicodeError)
+    lib, _name = http_lib()
+    short = url.split("?")[0]
+    try:
+        r = lib.get(url, headers={})
+    except Exception as e:
+        _log("[http] GET %s 실패: %s %s" % (short, type(e).__name__, str(e)[:80]))
+        raise
+    try:
+        status = r.status_code
+        h = _lower_headers(r)
+        _log("[http] GET %s -> %s" % (short, status))
+        if status != 200:
+            return status, None, h
+        n = h.get("content-length")
+        if n is not None and int(n) > max_bytes:
+            raise Exception("이미지 너무 큼 %sB" % n)
+        b = r.content
+        if len(b) > max_bytes:
+            raise Exception("이미지 너무 큼 %dB" % len(b))
+        return status, b, h
+    finally:
+        r.close()
+
+
 def http_get(url, headers=None):
     lib, _name = http_lib()
     return _call("GET", lib.get, url, headers=headers or {})

@@ -3,10 +3,13 @@
 실제 기기에서 확인한 동작만 흉내 낸다 (2026-11-28):
   - post(url, data={...})  -> TypeError: object with buffer protocol required
   - post(url, data="a=b", headers={"Content-Type": "application/x-www-form-urlencoded"}) -> 정상
-  - r.headers는 dict이고 키가 전부 소문자
+  - r.headers는 dict이고 키는 서버가 보낸 이름 그대로다
+  - r.content는 bytes이고 본문은 이때 읽힌다. 바이너리 본문에 r.text를 쓰면 UnicodeError
+    (api.spotify.com은 소문자, i.scdn.co는 Content-Length처럼 대소문자 섞임. 2026-11-28 확인)
 
 사용: sys.modules["requests2"] = FakeRequests2(routes)
   routes: {("POST", "https://host/path"): (status, text, headers), ...}  (쿼리는 빼고 적는다)
+          text 자리에 bytes를 넣으면 바이너리 응답(이미지)이다.
 """
 import json as _json
 
@@ -14,12 +17,25 @@ import json as _json
 class Response:
     def __init__(self, status_code=200, text="", headers=None):
         self.status_code = status_code
-        self.text = text
-        h = headers or {}
-        self.headers = {}
-        for k in h:
-            self.headers[str(k).lower()] = h[k]
+        self._body = text
+        self.content_read = False
+        self.headers = dict(headers or {})   # 키를 바꾸지 않는다(기기와 같게)
         self.closed = False
+
+    @property
+    def text(self):
+        if isinstance(self._body, bytes):
+            try:
+                return self._body.decode("utf-8")
+            except Exception:
+                raise UnicodeError("binary body")
+        return self._body
+
+    @property
+    def content(self):
+        self.content_read = True
+        b = self._body
+        return b if isinstance(b, bytes) else b.encode("utf-8")
 
     def json(self):
         return _json.loads(self.text)

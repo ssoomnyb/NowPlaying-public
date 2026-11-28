@@ -113,12 +113,12 @@ def test_form_encode_special_chars():
 
 
 def test_fake_requests2_matches_device():
-    # 기기에서 확인한 동작: dict 본문은 TypeError, 헤더는 소문자 키 dict
+    # 기기에서 확인한 동작: dict 본문은 TypeError, 헤더 키는 서버가 보낸 이름 그대로
     r2 = FakeRequests2({("POST", "https://t"): (200, "{}", {"Content-Type": "x", "Date": "d"})})
     with pytest.raises(TypeError) as e:
         r2.post("https://t", data={"a": "b"})
     assert "buffer protocol" in str(e.value)
-    assert r2.post("https://t", data="a=b").headers == {"content-type": "x", "date": "d"}
+    assert r2.post("https://t", data="a=b").headers == {"Content-Type": "x", "Date": "d"}
 
 
 def test_post_requests2_sends_encoded_str(monkeypatch):
@@ -198,3 +198,71 @@ def test_no_log_by_default(monkeypatch, capsys):
     monkeypatch.setitem(sys.modules, "urequests", _fake_lib("urequests"))
     A.http_get("https://x")
     assert "[http] GET" not in capsys.readouterr().out
+
+
+# ---- http_get_bytes: 앨범 이미지 ----
+
+_JPEG = bytes([0xFF, 0xD8, 0xFF, 0xE0]) + bytes(range(256)) * 4
+
+
+def test_get_bytes_returns_content_without_auth_header(monkeypatch):
+    A._reset()
+    r2 = FakeRequests2({("GET", "https://i.scdn.co/image/ab"): (200, _JPEG, {"Content-Length": str(len(_JPEG))})})
+    monkeypatch.setitem(sys.modules, "requests2", r2)
+    status, body, headers = A.http_get_bytes("https://i.scdn.co/image/ab")
+    assert status == 200 and body == _JPEG and isinstance(body, bytes)
+    assert headers == {"content-length": str(len(_JPEG))}
+    assert r2.calls[0][3] == {}                  # Authorization 없음
+    assert r2.responses[0].closed
+
+
+def test_get_bytes_never_touches_text(monkeypatch):
+    # 바이너리 본문에 r.text를 쓰면 기기처럼 UnicodeError가 난다
+    A._reset()
+    r2 = FakeRequests2({("GET", "https://x"): (200, _JPEG, {})})
+    monkeypatch.setitem(sys.modules, "requests2", r2)
+    with pytest.raises(UnicodeError):
+        r2.get("https://x").text
+    assert A.http_get_bytes("https://x")[1] == _JPEG
+
+
+def test_get_bytes_too_large_by_header_skips_body(monkeypatch):
+    A._reset()
+    r2 = FakeRequests2({("GET", "https://x"): (200, _JPEG, {"Content-Length": str(A.ART_MAX_BYTES + 1)})})
+    monkeypatch.setitem(sys.modules, "requests2", r2)
+    with pytest.raises(Exception) as e:
+        A.http_get_bytes("https://x")
+    assert "너무 큼" in str(e.value)
+    assert not r2.responses[0].content_read and r2.responses[0].closed
+
+
+def test_get_bytes_too_large_without_header(monkeypatch):
+    A._reset()
+    r2 = FakeRequests2({("GET", "https://x"): (200, _JPEG, {})})
+    monkeypatch.setitem(sys.modules, "requests2", r2)
+    with pytest.raises(Exception) as e:
+        A.http_get_bytes("https://x", max_bytes=100)
+    assert "너무 큼" in str(e.value) and r2.responses[0].closed
+
+
+def test_get_bytes_limit_is_500kb():
+    assert A.ART_MAX_BYTES == 500 * 1024
+
+
+def test_get_bytes_non_200_does_not_read_body(monkeypatch):
+    A._reset()
+    r2 = FakeRequests2({})   # 404
+    monkeypatch.setitem(sys.modules, "requests2", r2)
+    status, body, _ = A.http_get_bytes("https://x")
+    assert status == 404 and body is None
+    assert not r2.responses[0].content_read and r2.responses[0].closed
+
+
+def test_get_bytes_log_has_no_query(monkeypatch):
+    A._reset()
+    logs = []
+    A.set_log(logs.append)
+    r2 = FakeRequests2({("GET", "https://x/img"): (200, _JPEG, {})})
+    monkeypatch.setitem(sys.modules, "requests2", r2)
+    A.http_get_bytes("https://x/img?sig=SECRET")
+    assert logs == ["[http] GET https://x/img -> 200"]

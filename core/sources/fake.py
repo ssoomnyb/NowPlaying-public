@@ -32,6 +32,7 @@ TRACKS = [
 class FakeSource(Source):
     id = "fake"
     auth_kind = "none"
+    needs_network = False
 
     def __init__(self, clock):
         self._clock = clock

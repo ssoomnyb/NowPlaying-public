@@ -52,10 +52,11 @@ def serve(port=PORT):
 
 
 def main():
+    from core.sources.registry import NAMES
     from targets.pc.app import run
 
     parser = argparse.ArgumentParser(prog="hub")
-    parser.add_argument("--source", default="fake", choices=["fake", "spotify"])
+    parser.add_argument("--source", default="fake", choices=list(NAMES))
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()

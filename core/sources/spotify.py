@@ -1,7 +1,7 @@
 import json
 from core.sources.base import Source
 from core.model import make
-from core.engine import RateLimited
+from core.engine import RateLimited, AuthExpired
 
 TOKEN_URL = "https://accounts.spotify.com/api/token"
 API_URL = "https://api.spotify.com/v1/me/player/currently-playing?locale=ko-KR"
@@ -11,8 +11,11 @@ class SpotifySource(Source):
     id = "spotify"
     auth_kind = "oauth"
 
-    def __init__(self, http, store_read, store_write, secrets_path="secrets/spotify.json"):
+    def __init__(self, http, store_read, store_write, secrets_path="secrets/spotify.json",
+                 clock=None, art_px=None):
         self._http = http
+        self._clock = clock   # 있으면 fetched_at을 응답을 받은 시각으로 찍는다
+        self._art_px = art_px  # 앨범 이미지 선호 너비(px). 없으면 가장 큰 것
         self._store_read = store_read
         self._store_write = store_write
         self._secrets_path = secrets_path
@@ -43,6 +46,11 @@ class SpotifySource(Source):
             )
             self._last_http_status = status
 
+        # progress_ms는 응답 시점의 값이다. 엔진의 now는 요청(토큰 갱신 포함) 전이라
+        # 기기에서는 1~2초 이르다.
+        if self._clock:
+            now = self._clock()
+
         if status == 204:
             return make(self.id, "idle", fetched_at=now)
 
@@ -55,7 +63,7 @@ class SpotifySource(Source):
         if status != 200:
             raise Exception(f"spotify {status}")
 
-        return _parse(body, self.id, now)
+        return _parse(body, self.id, now, self._art_px)
 
     def refresh_auth(self):
         data = self._store_read(self._secrets_path)
@@ -69,6 +77,10 @@ class SpotifySource(Source):
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
         if status != 200:
+            # refresh token 만료·취소: 400 + {"error": "invalid_grant"}. 재시도해도 안 되니
+            # 엔진이 조회를 멈추게 한다. 응답 본문(설명 문구 등)은 예외에 넣지 않는다.
+            if status == 400 and _error_code(body) == "invalid_grant":
+                raise AuthExpired("invalid_grant")
             raise Exception(f"token refresh {status}")
 
         resp = json.loads(body)
@@ -77,6 +89,18 @@ class SpotifySource(Source):
         if "refresh_token" in resp:
             data["refresh_token"] = resp["refresh_token"]
             self._store_write(self._secrets_path, data)
+
+
+def _error_code(body):
+    # 토큰 엔드포인트 오류 본문의 "error" 값. JSON이 아니면 None
+    try:
+        d = json.loads(body)
+        if isinstance(d, dict):
+            e = d.get("error")
+            return e if isinstance(e, str) else None
+    except Exception:
+        pass
+    return None
 
 
 def _header(headers, name):
@@ -94,7 +118,26 @@ def _header(headers, name):
     return None
 
 
-def _parse(body, source_id, now):
+def pick_image(images, want=None):
+    # album.images 중 하나의 url. 순서는 보장되지 않으니 width로 고른다.
+    # want가 있으면 width >= want 중 가장 작은 것, 없으면(또는 그런 게 없으면) 가장 큰 것.
+    best = None
+    best_w = -1
+    fit = None
+    fit_w = 0
+    for im in images or []:
+        url = im.get("url")
+        if not url:
+            continue
+        w = im.get("width") or 0
+        if w > best_w:
+            best, best_w = url, w
+        if want and w >= want and (fit is None or w < fit_w):
+            fit, fit_w = url, w
+    return fit or best or ""
+
+
+def _parse(body, source_id, now, art_px=None):
     try:
         d = json.loads(body)
         item = d.get("item")
@@ -102,7 +145,6 @@ def _parse(body, source_id, now):
             return make(source_id, "idle", fetched_at=now)
         artists = item.get("artists") or [{}]
         album = item.get("album") or {}
-        images = album.get("images") or []
         return make(
             source=source_id,
             state="playing" if d.get("is_playing") else "paused",
@@ -110,7 +152,7 @@ def _parse(body, source_id, now):
             title=item.get("name", ""),
             artist=", ".join(a.get("name", "") for a in artists),
             album=album.get("name", ""),
-            art_url=images[0].get("url", "") if images else "",
+            art_url=pick_image(album.get("images"), art_px),
             progress_ms=d.get("progress_ms", 0),
             duration_ms=item.get("duration_ms", 0),
             fetched_at=now,

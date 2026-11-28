@@ -25,7 +25,9 @@ function render() {
   if (!np) return;
 
   document.getElementById('title').textContent = np.title || '—';
-  document.getElementById('artist').textContent = np.artist || '';
+  // 오류일 때는 아티스트 줄에 오류 문구(예: "PC에서 재인증 필요")를 보인다
+  document.getElementById('artist').textContent =
+    np.state === 'error' ? (np.error || '') : (np.artist || '');
   document.getElementById('album').textContent = np.album || '';
 
   const art = document.getElementById('art');

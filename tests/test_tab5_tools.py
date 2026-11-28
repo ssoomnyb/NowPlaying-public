@@ -101,7 +101,8 @@ def _upload(tmp_path, secrets, extra=""):
                       'echo cp %~8 %~9\n'
                       'exit /b 0\n')
     env = dict(os.environ, CAPTURE=str(capture))
-    cmd = ("& '%s' -Port COM9 -SecretsPath '%s' -Python '%s' %s; exit $LASTEXITCODE"
+    # 매개변수 검증 오류(ValidateRange 등)는 $LASTEXITCODE를 바꾸지 않으므로 catch로 1을 돌려준다
+    cmd = ("try { & '%s' -Port COM9 -SecretsPath '%s' -Python '%s' %s } catch { Write-Host $_; exit 1 }; exit $LASTEXITCODE"
            % (TOOLS / "upload_tab5_config.ps1", secrets, fake, extra))
     code, out = _ps(cmd, env=env)
     return code, out, capture
@@ -166,6 +167,30 @@ def test_config_no_debug_switch(tmp_path):
     assert json.loads(capture.read_text(encoding="utf-8"))["debug"] is False
 
 
+def test_config_art_px_dry_run_lists_key(tmp_path):
+    code, out, capture = _upload(tmp_path, _secrets(tmp_path), "-ArtPx 640 -DryRun")
+    assert code == 0, out
+    assert "config.json 키: " + ", ".join(CONFIG_KEYS + ["art_px"]) in out
+    assert "art_px: 640" in out
+    assert not capture.exists()
+    _assert_no_values(out)
+
+
+def test_config_art_px_written(tmp_path):
+    extra = ("-ArtPx 640 -Ssid 'x' -Password (ConvertTo-SecureString '%s' -AsPlainText -Force)" % FAKE_PW)
+    code, out, capture = _upload(tmp_path, _secrets(tmp_path), extra)
+    assert code == 0, out
+    cfg = json.loads(capture.read_text(encoding="utf-8"))
+    assert list(cfg.keys()) == CONFIG_KEYS + ["art_px"]
+    assert cfg["art_px"] == 640
+
+
+def test_config_art_px_out_of_range(tmp_path):
+    code, _out, capture = _upload(tmp_path, _secrets(tmp_path), "-ArtPx 2000 -DryRun")
+    assert code != 0
+    assert not capture.exists()
+
+
 # ---- 스크립트가 만드는 config.json을 Tab5 앱이 그대로 쓰는지 ----
 
 def test_tab5_app_reads_uploaded_config_keys():
@@ -194,7 +219,7 @@ def test_tab5_app_reads_uploaded_config_keys():
         "store_write": lambda p, d: files.__setitem__(p, dict(d)),
         "clock": lambda: 1000,
         "connect_wifi": lambda s, p: wifi.append((s, p)) or True,
-        "loop": lambda engine, renderer: engine.tick(),
+        "loop": lambda engine, renderer, art=None: engine.tick(),
     }
     assert app.run(None, env) is not None
     assert wifi == [(FAKE_SSID, FAKE_PW)]
