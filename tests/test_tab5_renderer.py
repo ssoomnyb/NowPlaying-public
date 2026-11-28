@@ -727,3 +727,154 @@ def test_failed_art_retried_on_next_different_track():
         r.show_art(url, b"x")
     r.render(_art_np(track_id="t2", art_url="https://i/b300"))
     assert r.take_art_request() == "https://i/b300"
+
+
+# ---- 기기처럼 정수만: 대기 화면 오래 돌리기, 장식 실패, 원호 경계 ----
+
+_IRREGULAR_MS = (33, 17, 41, 33, 100, 7, 250, 33, 1, 66)
+
+
+def test_fake_lcd_rejects_float_and_bool_like_device():
+    lcd = FakeLcd()
+    for call in (lambda: lcd.fillRect(0, 0, 1.0, 1), lambda: lcd.fillCircle(1, 1, 2.5),
+                 lambda: lcd.drawCircle(1.0, 1, 2), lambda: lcd.fillArc(1, 1, 2, 3, 0.5, 10),
+                 lambda: lcd.drawString("a", 0, 1.5), lambda: lcd.newCanvas(10.0, 10),
+                 lambda: lcd.newCanvas(10, 10).push(0.0, 0)):
+        with pytest.raises(TypeError, match="can't convert float to int"):
+            call()
+    with pytest.raises(TypeError):
+        lcd.fillRect(True, 0, 1, 1)
+
+
+def test_idle_long_run_only_ints_no_type_error():
+    r, lcd = _renderer()
+    r.render(make("fake", "idle", fetched_at=1700000000))
+    for i in range(20000):     # 약 13분 분량, 불규칙한 프레임 간격
+        r.tick(_IRREGULAR_MS[i % len(_IRREGULAR_MS)])
+    assert r._disc is not None and r.idle_draws > 100
+    for c in _arcs(lcd):
+        assert all(type(v) is int for v in c[1:7]), c
+
+
+class _FailLcd(FakeLcd):
+    def __init__(self, fail=("fillArc",)):
+        FakeLcd.__init__(self)
+        self.fail = set(fail)
+
+    def fillArc(self, *a):
+        if "fillArc" in self.fail:
+            raise TypeError("can't convert float to int")
+        return FakeLcd.fillArc(self, *a)
+
+    def fillCircle(self, *a):
+        if "fillCircle" in self.fail:
+            raise RuntimeError("no circle")
+        return FakeLcd.fillCircle(self, *a)
+
+
+def _balanced(lcd):
+    n = lcd.names()
+    return n.count("startWrite") == n.count("endWrite")
+
+
+def test_idle_disc_failure_keeps_text_screen_and_logs_once():
+    lcd = _FailLcd()
+    logs = []
+    r = R.Renderer(lcd=lcd, ticks_ms=_Ticks(), log=logs.append)
+    r.begin(LAYOUT)
+    assert r.render(make("fake", "idle", fetched_at=1700000000)) is True
+    s = lcd.strings()
+    assert R.MSG_IDLE in s and R.MSG_IDLE_SUB in s
+    assert any(x.startswith(R.MSG_LAST_CHECK) for x in s)
+    assert r._disc is None and r._idle
+    # 반쯤 그린 판 자리를 바탕색으로 덮는다
+    bx, by, bw, bh = r._disc_box()
+    assert ("fillRect", bx, by, bw, bh, R.BG) in lcd.calls
+    for _ in range(300):
+        r.tick(33)          # 예외를 밖으로 내지 않는다. 점은 계속 돈다
+    assert len([c for c in lcd.calls if c[0] == "fillCircle"]) > 3
+    r.render(make("fake", "playing", track_id="t", title="T", duration_ms=1000))
+    r.render(make("fake", "idle", fetched_at=1700000000))   # 다시 대기 화면: 판은 꺼진 채
+    assert len(logs) == 1 and "대기 화면 disc 끔" in logs[0] and "TypeError" in logs[0]
+    assert _balanced(lcd)
+
+
+def test_idle_spin_failure_in_tick_turns_disc_off():
+    lcd = _FailLcd(fail=())
+    logs = []
+    r = R.Renderer(lcd=lcd, ticks_ms=_Ticks(), log=logs.append)
+    r.begin(LAYOUT)
+    r.render(make("fake", "idle", fetched_at=1700000000))
+    assert r._disc is not None
+    lcd.fail.add("fillArc")
+    for _ in range(300):
+        r.tick(33)
+    assert r._disc is None and len(logs) == 1
+    assert _balanced(lcd)
+
+
+def test_idle_circle_failure_turns_off_disc_and_dots_text_stays():
+    lcd = _FailLcd(fail=("fillCircle",))
+    r = R.Renderer(lcd=lcd, ticks_ms=_Ticks())     # 로그 없이도 조용히 넘어간다
+    r.begin(LAYOUT)
+    r.render(make("fake", "idle", fetched_at=1700000000))
+    for _ in range(100):
+        r.tick(33)
+    assert r._disc is None and r._dots_off
+    assert R.MSG_IDLE in lcd.strings()
+    assert _balanced(lcd)
+
+
+def test_draw_np_end_write_even_when_text_fails():
+    class _BadText(FakeLcd):
+        def drawString(self, *a):
+            raise RuntimeError("font")
+    lcd = _BadText()
+    r = R.Renderer(lcd=lcd, ticks_ms=_Ticks())
+    r.begin(LAYOUT)
+    with pytest.raises(RuntimeError):
+        r.render(make("fake", "error", error="x"))
+    with pytest.raises(RuntimeError):
+        r.status("x")
+    assert _balanced(lcd)
+
+
+def _band_cells(calls):
+    # 원호 호출을 순서대로 칠해 띠마다 360칸(1도)의 색을 만든다
+    bands = {}
+    for c in calls:
+        _n, x, y, r0, r1, a0, a1, color = c
+        cells = bands.setdefault((x, y, r0, r1), [None] * 360)
+        for a in range(a0, a1):
+            cells[a] = color
+    return bands
+
+
+def _check_marks(r, lcd):
+    angle = R._deg(r._angle)
+    expect = {}
+    _cx, _cy, _rr, bands, _label = r._disc
+    for i, (r0, r1) in enumerate(bands):
+        expect[(r0, r1)] = (i * 180, R.SHEEN_SPAN, R.SHEEN, R.DISC)
+    hole = max(3, int(r._disc[2] * 0.04))
+    expect[(hole + 3, r._disc[4] - 4)] = (90, R.WEDGE_SPAN, R.WEDGE, R.ACCENT)
+    cells_by = _band_cells(_arcs(lcd))
+    assert len(cells_by) == len(expect)
+    for (x, y, r0, r1), cells in cells_by.items():
+        base, span, fg, bg = expect[(r0, r1)]
+        start = (base + angle) % 360
+        want = set((start + k) % 360 for k in range(span))
+        got = set(a for a in range(360) if cells[a] == fg)
+        assert got == want, ((r0, r1), sorted(got - want), sorted(want - got))
+        # 무늬 밖은 바탕색이거나 아직 칠한 적 없는 판(None)뿐
+        assert all(cells[a] in (bg, None) for a in range(360) if a not in want)
+
+
+def test_idle_erase_and_paint_boundaries_meet_without_gaps():
+    r, lcd = _renderer()
+    r.render(make("fake", "idle", fetched_at=1700000000))
+    for i in range(6000):     # 몇 바퀴, 불규칙한 간격(큰 건너뜀 포함)
+        r.tick(_IRREGULAR_MS[i % len(_IRREGULAR_MS)])
+        if i % 97 == 0:
+            _check_marks(r, lcd)
+    _check_marks(r, lcd)

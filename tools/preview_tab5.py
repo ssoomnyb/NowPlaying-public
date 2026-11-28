@@ -46,6 +46,15 @@ EPS = 1e-6
 ARC_STEP_DEG = 2.0
 
 
+def _ints(*vals):
+    # 기기 M5.Lcd처럼 좌표·크기·각도는 정수만 받는다(bool도 안 된다). tests/fake_lcd.py와 같은 검사
+    for v in vals:
+        if isinstance(v, bool) or not isinstance(v, int):
+            if isinstance(v, float):
+                raise TypeError("can't convert float to int")
+            raise TypeError("can't convert %s to int" % type(v).__name__)
+
+
 def hex_color(c):
     if c is None or c < 0:
         c = 0xFFFFFF
@@ -104,6 +113,7 @@ class _Surface:
     def drawString(self, text, x, y, font=None):
         if not isinstance(text, str):
             raise TypeError("drawString needs str")
+        _ints(x, y)
         s = self._s
         item = self._c.create_text(x * s, y * s, text=text, anchor="nw",
                                    fill=hex_color(self._fg),
@@ -113,6 +123,7 @@ class _Surface:
     # ---- 도형 ----
 
     def fillRect(self, x, y, w, h, color=-1):
+        _ints(x, y, w, h)
         if w <= 0 or h <= 0:
             return
         s = self._s
@@ -129,6 +140,7 @@ class _Surface:
                            lambda px, py: x0 - TOL <= px <= x1 + TOL and y0 - TOL <= py <= y1 + TOL)
 
     def fillCircle(self, x, y, r, color=-1):
+        _ints(x, y, r)
         s = self._s
         cx, cy, rr = (x + 0.5) * s, (y + 0.5) * s, (r + 0.5) * s
         item = self._c.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, fill=hex_color(color), width=0)
@@ -139,6 +151,7 @@ class _Surface:
                            circle=(cx, cy, rr))
 
     def drawCircle(self, x, y, r, color=-1):
+        _ints(x, y, r)
         s = self._s
         cx, cy, rr = (x + 0.5) * s, (y + 0.5) * s, r * s
         item = self._c.create_oval(cx - rr, cy - rr, cx + rr, cy + rr,
@@ -147,6 +160,7 @@ class _Surface:
 
     def fillArc(self, x, y, r0, r1, angle0, angle1, color=-1):
         # M5GFX: 3시 방향 0도, 시계 방향. r0 안쪽, r1 바깥 반지름
+        _ints(x, y, r0, r1, angle0, angle1)
         if not (0 <= angle0 <= angle1 <= 360):
             raise ValueError("arc angles %r %r" % (angle0, angle1))
         if angle1 - angle0 <= EPS:
@@ -279,6 +293,7 @@ class TkCanvas(_Surface):
         self._win = None
 
     def push(self, x, y):
+        _ints(x, y)
         lc = self._lcd._c
         s = self._s
         if self._win is None:
@@ -332,6 +347,7 @@ class TkLcd(_Surface):
         pass
 
     def newCanvas(self, w, h, bpp=-1, psram=False):
+        _ints(w, h)
         sp = TkCanvas(self, w, h)
         self._sprites.append(sp)
         return sp
@@ -368,7 +384,7 @@ def main(argv=None):
     root = tkinter.Tk()
     root.resizable(False, False)
     lcd = TkLcd(root, scale=args.scale)
-    r = Renderer(lcd=lcd)
+    r = Renderer(lcd=lcd, log=print)   # 장식 그리기가 실패하면 콘솔에 한 줄
     r.begin(LAYOUT)
 
     start = time.monotonic()

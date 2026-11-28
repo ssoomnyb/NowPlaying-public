@@ -201,6 +201,7 @@ def _run(config, env, box):
 
     # 기기 확인 기간에는 기본으로 로그를 켠다. config.json에 "debug": false면 끈다.
     log = print if config.get("debug", True) else None
+    renderer.set_log(log)
     if "http" not in env:
         from targets.tab5 import adapters
         adapters.set_log(log)

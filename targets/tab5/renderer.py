@@ -91,13 +91,21 @@ WEDGE_SPAN = 40
 DOT_MS = 400             # 점 세 개가 하나씩 켜지는 간격
 
 
+def _deg(a):
+    # 각도(도, 0 이상)를 정수로 반올림. 지우는 원호와 칠하는 원호가 같은 함수로 경계를 맞춘다
+    if a < 0:
+        return -int(-a + 0.5)
+    return int(a + 0.5)
+
+
 def _fmt_time(ms):
     s = int(ms // 1000)
     return "%d:%02d" % (s // 60, s % 60)
 
 
 class Renderer:
-    def __init__(self, lcd=None, use_canvas=True, ticks_ms=None, ticks_diff=None):
+    def __init__(self, lcd=None, use_canvas=True, ticks_ms=None, ticks_diff=None, log=None):
+        self._log = log
         self._lcd = lcd if lcd is not None else _DEFAULT_LCD
         if self._lcd is None:
             raise Exception("M5.Lcd 없음: lcd를 주입하세요")
@@ -139,8 +147,16 @@ class Renderer:
         self._last_check = None  # 마지막으로 그린 "마지막 확인" 문구
         self._disc = None        # (cx, cy, r, 줄무늬 두 개의 (안, 밖) 반지름, 라벨 반지름)
         self.idle_draws = 0
+        # 장식(레코드판, 점) 그리기가 실패하면 끄고 글자 대기 화면만 남긴다. 로그는 한 번만
+        self._disc_off = False
+        self._dots_off = False
+        self._deco_logged = False
 
     # ---- 인터페이스 ----
+
+    def set_log(self, log):
+        # 앱이 설정(debug)을 읽은 뒤에 넣는다. None이면 남기지 않는다
+        self._log = log
 
     def begin(self, layout=None):
         lcd = self._lcd
@@ -210,9 +226,11 @@ class Renderer:
         # 제목 크기로 칸에 안 들어가면 본문 크기로 줄인다(경로 같은 긴 문구가 잘리지 않게)
         size = TITLE_SIZE if self._measure(msg, TITLE_SIZE) <= w else BODY_SIZE
         lcd.startWrite()
-        lcd.clear(BG)
-        self._text_in_box("title", msg, FG, size)
-        lcd.endWrite()
+        try:
+            lcd.clear(BG)
+            self._text_in_box("title", msg, FG, size)
+        finally:
+            lcd.endWrite()
         self.redraws += 1
 
     def offset(self):
@@ -275,8 +293,10 @@ class Renderer:
             return False
         lcd = self._lcd
         lcd.startWrite()
-        self._draw_progress(prog)
-        lcd.endWrite()
+        try:
+            self._draw_progress(prog)
+        finally:
+            lcd.endWrite()
         self.progress_draws += 1
         return True
 
@@ -339,19 +359,21 @@ class Renderer:
         self._art_url = ""
         self._art_req = None
         lcd.startWrite()
-        lcd.clear(BG)
-        if state == "error" and np.get("error") == AUTH_EXPIRED_ERROR:
-            self._text_in_box("title", MSG_REAUTH, WARN, TITLE_SIZE)
-            self._text_in_box("artist", MSG_REAUTH_HOW, FG, BODY_SIZE)
-            self._text_in_box("album", MSG_REAUTH_NEXT, SUB, BODY_SIZE)
-        elif state == "error":
-            self._text_in_box("title", "오류", FG, TITLE_SIZE)
-            self._text_in_box("artist", str(np.get("error") or "알 수 없는 오류"), SUB, BODY_SIZE)
-        elif state == "idle" or not np.get("track_id"):
-            self._draw_idle(np)
-        else:
-            self._draw_track(np, state)
-        lcd.endWrite()
+        try:
+            lcd.clear(BG)
+            if state == "error" and np.get("error") == AUTH_EXPIRED_ERROR:
+                self._text_in_box("title", MSG_REAUTH, WARN, TITLE_SIZE)
+                self._text_in_box("artist", MSG_REAUTH_HOW, FG, BODY_SIZE)
+                self._text_in_box("album", MSG_REAUTH_NEXT, SUB, BODY_SIZE)
+            elif state == "error":
+                self._text_in_box("title", "오류", FG, TITLE_SIZE)
+                self._text_in_box("artist", str(np.get("error") or "알 수 없는 오류"), SUB, BODY_SIZE)
+            elif state == "idle" or not np.get("track_id"):
+                self._draw_idle(np)
+            else:
+                self._draw_track(np, state)
+        finally:
+            lcd.endWrite()
 
     def _draw_track(self, np, state):
         lcd = self._lcd
@@ -439,11 +461,57 @@ class Renderer:
         self._idle_ms = 0
         self._dot_phase = -1
         self._last_check = None
-        self._draw_disc()
+        self._disc = None
+        if not self._disc_off:
+            try:
+                self._draw_disc()
+            except Exception as e:
+                self._deco_fail("disc", e)
         self._text_in_box("idle_title", MSG_IDLE, FG, TITLE_SIZE)
         self._text_in_box("idle_sub", MSG_IDLE_SUB, SUB, BODY_SIZE)
-        self._draw_dots(0)
+        if not self._dots_off:
+            try:
+                self._draw_dots(0)
+            except Exception as e:
+                self._deco_fail("dots", e)
         self._draw_last_check(np, write=False)
+
+    def _deco_fail(self, what, e):
+        # 장식 그리기 실패: 끄고(다시 시도하지 않는다) 반쯤 그려진 자리를 바탕색으로 덮는다.
+        # 글자 대기 화면은 그대로 둔다. 로그는 처음 한 번만.
+        if what == "disc":
+            self._disc = None
+            self._disc_off = True
+            box = self._disc_box()
+        else:
+            self._dots_off = True
+            box = self._dots_box()
+        try:
+            self._lcd.fillRect(box[0], box[1], box[2], box[3], BG)
+        except Exception:
+            pass
+        if self._log is not None and not self._deco_logged:
+            self._deco_logged = True
+            try:
+                self._log("[renderer] 대기 화면 " + what + " 끔: " +
+                          type(e).__name__ + " " + str(e)[:48])
+            except Exception:
+                pass
+
+    def _disc_box(self):
+        d = self._layout["idle_disc"]
+        s = min(self._sx, self._sy)
+        cx, cy, r = int(d["x"] * self._sx), int(d["y"] * self._sy), int(d["r"] * s)
+        return (max(0, cx - r - 1), max(0, cy - r - 1), 2 * r + 3, 2 * r + 3)
+
+    def _dots_box(self):
+        d = self._layout["idle_dots"]
+        s = min(self._sx, self._sy)
+        r = max(2, int(d["r"] * s)) + 1
+        x0 = int(d["x"] * self._sx) - r
+        x1 = int((d["x"] + 2 * d["gap"]) * self._sx) + r
+        y = int(d["y"] * self._sy)
+        return (max(0, x0), max(0, y - r), x1 - x0 + 1, 2 * r + 1)
 
     def _draw_disc(self):
         lcd = self._lcd
@@ -476,12 +544,19 @@ class Renderer:
         lcd.fillCircle(cx, cy, max(3, int(r * 0.04)), BG)   # 가운데 구멍
 
     def _arc(self, cx, cy, r0, r1, a0, a1, color):
-        # a0에서 a1까지(a0 <= a1, 한 바퀴 안). 360을 넘으면 둘로 나눈다
-        span = max(0, a1 - a0)
+        # a0에서 a1까지(a0 <= a1, 한 바퀴 안). 360을 넘으면 둘로 나눈다.
+        # M5.Lcd는 정수만 받는다: 각도는 여기서 _deg로 반올림한다. 경계 값이 같으면
+        # 반올림 결과도 같으므로 지우는 원호와 칠하는 원호 사이에 틈이 생기지 않는다.
+        a0 = _deg(a0)
+        a1 = _deg(a1)
+        span = a1 - a0
         if span <= 0:
             return
+        if span > 360:
+            span = 360
         a0 = a0 % 360
         a1 = a0 + span
+        cx, cy, r0, r1 = int(cx), int(cy), int(r0), int(r1)
         lcd = self._lcd
         if a1 <= 360:
             lcd.fillArc(cx, cy, r0, r1, a0, a1, color)
@@ -490,7 +565,12 @@ class Renderer:
             lcd.fillArc(cx, cy, r0, r1, 0, a1 - 360, color)
 
     def _draw_marks(self, new, old):
-        # old=None이면 새로 그리고, 아니면 old에서 new로 옮긴다: 뒤쪽은 지우고 앞쪽만 칠한다
+        # old=None이면 새로 그리고, 아니면 old에서 new로 옮긴다: 뒤쪽은 지우고 앞쪽만 칠한다.
+        # 각도(float)를 먼저 정수 도로 맞춰 둔다. 이번에 칠한 앞 경계(new)와 다음에 지울
+        # 뒤 경계(old)가 같은 정수가 되어 자국이나 틈이 남지 않는다.
+        new = _deg(new)
+        if old is not None:
+            old = _deg(old)
         cx, cy, r, bands, label = self._disc
         marks = []
         for i, (r0, r1) in enumerate(bands):
@@ -527,15 +607,26 @@ class Renderer:
         phase = (self._idle_ms // DOT_MS) % 3
         turn = (self._spin - self._angle) % 360
         spin = self._disc is not None and getattr(lcd, "fillArc", None) is not None and turn >= SPIN_MIN_STEP
-        if not spin and phase == self._dot_phase:
+        dots = not self._dots_off and phase != self._dot_phase
+        if not spin and not dots:
             return False
         lcd.startWrite()
-        if spin:
-            self._draw_marks(self._angle + turn, self._angle)
-            self._angle = self._spin
-        if phase != self._dot_phase:
-            self._draw_dots(phase)
-        lcd.endWrite()
+        try:
+            if spin:
+                new = self._angle + turn
+                try:
+                    self._draw_marks(new, self._angle)
+                    # 다음 old가 이번 new와 같은 값(360 아래로만 옮김)이어야 경계가 맞는다
+                    self._angle = new % 360
+                except Exception as e:
+                    self._deco_fail("disc", e)
+            if dots:
+                try:
+                    self._draw_dots(phase)
+                except Exception as e:
+                    self._deco_fail("dots", e)
+        finally:
+            lcd.endWrite()
         self.idle_draws += 1
         return True
 
@@ -553,9 +644,11 @@ class Renderer:
             return False
         if write:
             self._lcd.startWrite()
-        self._text_in_box("idle_time", text, DIM, BODY_SIZE, fit=False)
-        if write:
-            self._lcd.endWrite()
+        try:
+            self._text_in_box("idle_time", text, DIM, BODY_SIZE, fit=False)
+        finally:
+            if write:
+                self._lcd.endWrite()
         self._last_check = text
         return True
 
