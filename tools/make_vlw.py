@@ -2,6 +2,7 @@
 #
 # 사용 (PowerShell, 프로젝트 루트에서):
 #   .venv\Scripts\activate
+#   python tools\make_vlw.py C:\Windows\Fonts\NotoSansKR-VF.ttf             # Windows 기본 포함(가변, Medium으로)
 #   python tools\make_vlw.py C:\fonts\NotoSansKR-Medium.ttf                 # 48px -> build\kr48.vlw
 #   python tools\make_vlw.py C:\fonts\Pretendard-Medium.otf --size 48 --out build\kr48.vlw
 #   python tools\make_vlw.py <글꼴> --extra "똠햏"                             # 글자 더 넣기
@@ -95,6 +96,30 @@ def build_vlw(font, chars, size):
     return b"".join(out), [chr(c) for c, _g in glyphs], skipped
 
 
+def set_weight(font, weight):
+    # 가변 글꼴(예: Windows의 NotoSansKR-VF.ttf, 기본값이 Thin)이면 굵기를 고른다.
+    # 고정 글꼴이면 아무것도 하지 않고 None. 고른 굵기를 문자열로 돌려준다.
+    try:
+        axes = font.get_variation_axes()
+    except Exception:
+        return None     # 가변 글꼴 아님
+    names = [n.decode() if isinstance(n, bytes) else n for n in font.get_variation_names()]
+    w = str(weight)
+    if w.isdigit():
+        values = []
+        for a in axes:
+            n = a.get("name")
+            n = n.decode() if isinstance(n, bytes) else n
+            values.append(int(w) if n == "Weight" else a.get("default"))
+        font.set_variation_by_axes(values)
+        return w
+    for n in names:
+        if n.lower() == w.lower():
+            font.set_variation_by_name(n)
+            return n
+    raise ValueError("굵기 '%s' 없음. 고를 수 있는 것: %s" % (w, ", ".join(names)))
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="make_vlw", description="TTF/OTF -> M5GFX .vlw")
     p.add_argument("font", help="TTF/OTF 경로 (Noto Sans KR, Pretendard 등)")
@@ -102,6 +127,8 @@ def main(argv=None):
     p.add_argument("--out", default=None, help="출력 경로 (기본 build\\kr<size>.vlw)")
     p.add_argument("--index", type=int, default=0, help="TTC/OTC 안의 글꼴 번호")
     p.add_argument("--extra", default="", help="더 넣을 글자")
+    p.add_argument("--weight", default="Medium",
+                   help="가변 글꼴의 굵기: 이름(Medium, Bold 등) 또는 숫자(500). 고정 글꼴이면 무시")
     args = p.parse_args(argv)
     if args.size <= 0:
         p.error("--size는 0보다 커야 합니다")
@@ -117,6 +144,12 @@ def main(argv=None):
         print("글꼴을 열 수 없습니다: %s (%s)" % (args.font, e))
         return 1
 
+    try:
+        weight = set_weight(font, args.weight)
+    except ValueError as e:
+        print(str(e))
+        return 1
+
     out = args.out or os.path.join("build", "kr%d.vlw" % args.size)
     data, used, skipped = build_vlw(font, charset(args.extra), args.size)
     d = os.path.dirname(out)
@@ -124,7 +157,8 @@ def main(argv=None):
         os.makedirs(d, exist_ok=True)
     with open(out, "wb") as f:
         f.write(data)
-    print("글꼴: %s (%s)" % (os.path.basename(args.font), " ".join(font.getname())))
+    print("글꼴: %s (%s)%s" % (os.path.basename(args.font), " ".join(font.getname()),
+                               (", 가변 굵기 " + weight) if weight else ""))
     print("크기: %dpx, 글자 수: %d" % (args.size, len(used)))
     if skipped:
         print("글꼴에 없어 뺀 글자 %d개: %s" % (len(skipped), "".join(skipped[:40])))

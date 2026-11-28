@@ -113,3 +113,21 @@ def test_cli_writes_file_and_prints_count(tmp_path, capsys, monkeypatch):
     text = capsys.readouterr().out
     assert "글자 수: %d" % v["count"] in text and "%d bytes" % out.stat().st_size in text
     assert v["size"] == 20 and v["count"] >= 95
+
+
+def test_set_weight_static_font_is_ignored():
+    assert mv.set_weight(_font(24), "Medium") is None
+
+
+def test_set_weight_variable_font():
+    import os
+    path = r"C:\Windows\Fonts\NotoSansKR-VF.ttf"
+    if not os.path.exists(path):
+        pytest.skip("가변 글꼴 없음(Windows 기본 Noto Sans KR VF)")
+    f = ImageFont.truetype(path, 24)
+    thin = mv._glyph(f, "가")
+    assert mv.set_weight(f, "medium") == "Medium" and f.getname()[1] == "Medium"
+    assert sum(mv._glyph(f, "가")[5]) > sum(thin[5])      # 기본(Thin)보다 굵다
+    assert mv.set_weight(f, "700") == "700"
+    with pytest.raises(ValueError):
+        mv.set_weight(f, "Heavy")
